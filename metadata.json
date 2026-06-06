@@ -1,0 +1,6 @@
+{
+  "name": "DiskMan",
+  "description": "Premium minimalist Sci-Fi music player inspired by Apple, Braun, and extreme luxury futuristic design.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
