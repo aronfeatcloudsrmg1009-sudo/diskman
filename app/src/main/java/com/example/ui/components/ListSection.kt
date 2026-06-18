@@ -49,7 +49,7 @@ fun ListSection(
             onDismissRequest = { songToAddToPlaylist = null },
             title = {
                 Text(
-                    text = "AGREGAR A PLAYLIST",
+                    text = "AGREGAR A...",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
@@ -63,6 +63,35 @@ fun ListSection(
                         color = Color.Gray,
                         fontSize = 11.sp
                     )
+
+                    // Botón para Studio
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF141414)),
+                        border = BorderStroke(1.dp, Color(0xFF00AAFF)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                viewModel.addSongToStudio(targetSong)
+                                songToAddToPlaylist = null
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.GraphicEq,
+                                contentDescription = "Studio",
+                                tint = Color(0xFF00AAFF),
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text("STUDIO (PROCESAR STEMS)", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    
+                    HorizontalDivider(color = Color(0xFF333333))
+                    Text("PLAYLISTS", color = Color.Gray, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                     
                     if (playlists.isEmpty()) {
                         Text(
@@ -156,6 +185,9 @@ fun ListSection(
         )
     }
 
+    val studioSongsIds by viewModel.studioSongs.collectAsState()
+    val stemProcessing by viewModel.stemProcessingProgress.collectAsState()
+    
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -215,7 +247,9 @@ fun ListSection(
                 Pair("canciones", "CANCIONES"),
                 Pair("artistas", "ARTISTAS"),
                 Pair("albumes", "ÁLBUMES"),
-                Pair("playlists", "PLAYLISTS")
+                Pair("playlists", "PLAYLISTS"),
+                Pair("studio", "STUDIO"),
+                Pair("favoritas", "FAVORITOS")
             ).forEach { (tabId, label) ->
                 val active = activeSubTab == tabId
                 Box(
@@ -357,6 +391,142 @@ fun ListSection(
                                 Column {
                                     Text(album, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                     Text("${albumSongs.size} canciones", color = Color.Gray, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (activeSubTab == "studio") {
+            // STUDIO TAB VIEW
+            val studioSongsEntities = songs.filter { studioSongsIds.contains(it.id) }
+            val filtered = if (searchQuery.isBlank()) studioSongsEntities else studioSongsEntities.filter { 
+                it.title.contains(searchQuery, ignoreCase = true) || it.artist.contains(searchQuery, ignoreCase = true) 
+            }
+            
+            if (filtered.isEmpty()) {
+                Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    Text("No has agregado pistas al entorno de Studio.", color = Color.Gray, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                }
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().weight(1f)) {
+                    items(filtered) { song ->
+                        val isPlayingThis = currentSong?.id == song.id
+                        val isProcessing = stemProcessing.containsKey(song.id)
+                        val processingProgress = stemProcessing[song.id] ?: 0f
+                        
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = if (isPlayingThis) Color(0xFF1E1E1E) else Color(0xFF0A0A0A)),
+                            border = BorderStroke(1.dp, if (isPlayingThis) Color(0xFF00AAFF) else Color(0xFF1E1E1E)),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { viewModel.setStudioSong(song) }
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (song.coverArtUrl != null) {
+                                    AsyncImage(
+                                        model = song.coverArtUrl,
+                                        contentDescription = "Cover",
+                                        modifier = Modifier.size(36.dp).background(Color.DarkGray, RoundedCornerShape(4.dp)).clip(RoundedCornerShape(4.dp))
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier.size(36.dp).background(Color(0xFF1A1A1A), RoundedCornerShape(4.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Default.GraphicEq, contentDescription = "Studio Track", tint = Color(0xFF00AAFF))
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(song.title, color = if (isPlayingThis) Color.White else Color(0xFFCCCCCC), fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(song.artist, color = Color.Gray, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                
+                                // STEM indicators
+                                if (isProcessing) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(48.dp)) {
+                                        CircularProgressIndicator(
+                                            progress = { processingProgress },
+                                            modifier = Modifier.size(16.dp),
+                                            color = Color(0xFF00AAFF),
+                                            trackColor = Color(0xFF222222),
+                                            strokeWidth = 2.dp
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text("${(processingProgress * 100).toInt()}%", color = Color(0xFF00AAFF), fontSize = 8.sp, fontFamily = FontFamily.Monospace)
+                                    }
+                                } else {
+                                    Icon(Icons.Default.CheckCircle, contentDescription = "STEM Ready", tint = Color(0xFF00AAFF), modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    IconButton(onClick = { viewModel.removeSongFromStudio(song) }, modifier = Modifier.size(32.dp)) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Quitar", tint = Color(0xFFFF5555), modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (activeSubTab == "favoritas") {
+            // FAVORITES TAB VIEW
+            val favoriteSongs = songs.filter { it.isFavorite }
+            val filtered = if (searchQuery.isBlank()) favoriteSongs else favoriteSongs.filter { 
+                it.title.contains(searchQuery, ignoreCase = true) || it.artist.contains(searchQuery, ignoreCase = true) 
+            }
+            
+            if (filtered.isEmpty()) {
+                Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    Text("No hay canciones favoritas.", color = Color.Gray, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                }
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().weight(1f)) {
+                    items(filtered) { song ->
+                        val isPlayingThis = currentSong?.id == song.id
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = if (isPlayingThis) Color(0xFF141414) else Color(0xFF0A0A0A)),
+                            border = BorderStroke(1.dp, if (isPlayingThis) Color(0xFFE040FB) else Color(0xFF1E1E1E)),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth().clickable { viewModel.setSong(song) }
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                                    if (song.coverArtUrl != null) {
+                                        AsyncImage(
+                                            model = song.coverArtUrl,
+                                            contentDescription = "Cover",
+                                            modifier = Modifier.size(36.dp).background(Color.DarkGray, RoundedCornerShape(4.dp)).clip(RoundedCornerShape(4.dp))
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier.size(36.dp).background(Color(0xFF1A1A1A), RoundedCornerShape(4.dp)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Default.MusicNote, contentDescription = "Track", tint = Color.Gray)
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column {
+                                        Text(song.title, color = if (isPlayingThis) Color.White else Color(0xFFCCCCCC), fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(song.artist, color = Color.Gray, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Favorite, contentDescription = "Favorito", tint = Color(0xFFFF5500), modifier = Modifier.size(20.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    IconButton(
+                                        onClick = { songToAddToPlaylist = song },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlaylistAdd,
+                                            contentDescription = "Agregar a Playlist",
+                                            tint = Color(0xFFFF5500),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

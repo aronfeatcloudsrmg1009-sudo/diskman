@@ -192,74 +192,113 @@ fun VinylVisualizer(
  
             // Draw outer vinyl disc (Matte and absolute black groove system)
             drawCircle(
-                color = Color(0xFF040404),
+                color = Color(0xFF111111),
                 radius = currentRadius,
                 center = center
             )
             
-            // Subtle Radial grooves reflecting light (Premium Golden/Platinum aesthetic)
-            val groovesCount = 30
+            // Outer Platter Edge with Strobe Dots (Technics SL-1200 style)
+            val strobeOuterRadius = currentRadius * 0.98f
+            val strobeBands = 4
+            val strobeDotCounts = listOf(80, 80, 100, 100)
+            val strobeDotSizes = listOf(3f, 3.5f, 4f, 3f)
+            
+            drawCircle(
+                color = Color(0xFF222222),
+                radius = currentRadius,
+                center = center,
+                style = Stroke(width = currentRadius * 0.08f)
+            )
+            
+            for (band in 0 until strobeBands) {
+                val bandRadius = currentRadius - (currentRadius * 0.015f * (band + 1))
+                val dotCount = strobeDotCounts[band]
+                val dotSize = strobeDotSizes[band]
+                val angleStep = 360f / dotCount
+                
+                for (d in 0 until dotCount) {
+                    val angleOffset = if (band % 2 == 0) rotationAngle * 1.5f else rotationAngle * -1.2f
+                    val angle = angleOffset + (d * angleStep)
+                    
+                    rotate(degrees = angle, pivot = center) {
+                        val dotCenter = Offset(center.x, center.y - bandRadius)
+                        drawCircle(
+                            color = Color(0xFF0F0F0F),
+                            radius = dotSize * 1.2f,
+                            center = dotCenter
+                        )
+                        drawCircle(
+                            color = Color(0xFFE5C07B), // Gold center
+                            radius = dotSize * 0.5f,
+                            center = dotCenter
+                        )
+                    }
+                }
+            }
+            
+            // Inner Vinyl Record (Black grooves)
+            val vinylRadius = currentRadius * 0.92f
+            drawCircle(
+                color = Color(0xFF0A0A0A),
+                radius = vinylRadius,
+                center = center
+            )
+
+            // Many Concentric Circles for Realistic Grooves texture
+            val groovesCount = 80
             for (i in 0 until groovesCount) {
-                // Placed mainly in the outer section of the platter
-                val grooveRadius = currentRadius * (0.35f + (i * 0.02f))
-                
-                // Sweep gradient perfectly captures the "moving light" over grooves effect
-                val grooveRot = rotationAngle * (1f + i * 0.002f)
-                
-                rotate(degrees = grooveRot, pivot = center) {
+                val grooveRadius = vinylRadius * (0.45f + (i * 0.0065f))
+                if (grooveRadius < vinylRadius) {
                     drawCircle(
-                        brush = Brush.sweepGradient(
-                            0.0f to Color.Transparent,
-                            0.2f to softGold.copy(alpha = 0.08f),
-                            0.35f to Color.Transparent,
-                            0.5f to platinum.copy(alpha = 0.05f),
-                            0.7f to Color.Transparent,
-                            0.85f to softGold.copy(alpha = 0.08f),
-                            1.0f to Color.Transparent,
-                            center = center
-                        ),
+                        color = Color(0xFF000000),
                         radius = grooveRadius,
                         center = center,
-                        style = Stroke(width = 1.2f)
+                        style = Stroke(width = 1f)
+                    )
+                    drawCircle(
+                        color = Color(0xFF2A2A2A),
+                        radius = grooveRadius - 0.5f,
+                        center = center,
+                        style = Stroke(width = 0.5f)
                     )
                 }
             }
-
-            // Outer rim metallic shine
-            drawCircle(
-                color = Color(0xFF1E1E1E),
-                radius = currentRadius,
-                center = center,
-                style = Stroke(width = 2.5f)
-            )
             
-            // --- PLATTER SURFACE (Glossy mirror finish with Golden Reflections) ---
-            for (i in 0 until 2) { 
-                rotate(degrees = (rotationAngle * 0.3f + i * 180f + audioPulse * 15f), pivot = center) {
-                    val flareColor = if (i == 0) intenseGold else Color.White
-                    val flareAlpha = 0.05f + audioPulse * 0.1f
+            // Sweeping light reflections over the grooves
+            val reflectionCount = 2
+            for (i in 0 until reflectionCount) {
+                val grooveRot = rotationAngle * (0.8f + i * 0.1f) + (i * 180f)
+                rotate(degrees = grooveRot, pivot = center) {
                     val path = Path().apply {
-                        moveTo(center.x, center.y - currentRadius * 0.2f)
-                        lineTo(center.x + currentRadius * 0.6f, center.y - currentRadius * 0.95f)
-                        lineTo(center.x - currentRadius * 0.2f, center.y - currentRadius * 1.05f)
+                        moveTo(center.x, center.y - vinylRadius * 0.45f) // starts at label edge
+                        lineTo(center.x + vinylRadius * 0.4f, center.y - vinylRadius * 0.95f)
+                        lineTo(center.x - vinylRadius * 0.4f, center.y - vinylRadius * 0.95f)
                         close()
                     }
                     drawPath(
                         path = path,
                         brush = Brush.radialGradient(
-                            colors = listOf(flareColor.copy(alpha = flareAlpha), Color.Transparent),
-                            center = Offset(center.x, center.y - currentRadius * 0.6f),
-                            radius = currentRadius * 0.8f
+                            colors = listOf(Color.White.copy(alpha = 0.08f + audioPulse * 0.05f), Color.Transparent),
+                            center = Offset(center.x, center.y - vinylRadius * 0.7f),
+                            radius = vinylRadius * 0.5f
                         )
                     )
                 }
             }
+
+            // Outer rim metallic shiny border for vinyl record itself
+            drawCircle(
+                color = Color(0xFF1E1E1E),
+                radius = vinylRadius,
+                center = center,
+                style = Stroke(width = 1f)
+            )
  
             // Get Painter using rememberAsyncImagePainter (should be outside draw loop, we will fix up to Compose rules!)
             // Actually, wait, doing that inside DrawScope is incorrect! We should do it outside the Canvas block.
             rotate(degrees = rotationAngle, pivot = center) {
                 // Printed label circle
-                val labelRadius = currentRadius * 0.48f
+                val labelRadius = if (coverPainter != null) vinylRadius else vinylRadius * 0.55f
                 
                 if (coverPainter != null) {
                     translate(
@@ -276,6 +315,8 @@ fun VinylVisualizer(
                             }
                         }
                     }
+                    // Darken slightly so it looks like a record and we can see the center
+                    drawCircle(color = Color.Black.copy(alpha = 0.2f), radius = labelRadius, center = center)
                 } else {
                     drawCircle(
                         color = Color(0xFF0A0A0A),
@@ -328,43 +369,85 @@ fun VinylVisualizer(
  
                 // Central spindle gold ring
                 drawCircle(
-                    color = intenseGold,
-                    radius = currentRadius * 0.04f,
+                    color = Color.DarkGray,
+                    radius = vinylRadius * 0.04f,
                     center = center
                 )
                 drawCircle(
-                    color = Color.Black,
-                    radius = currentRadius * 0.015f,
+                    color = Color(0xFF111111),
+                    radius = vinylRadius * 0.015f,
                     center = center
                 )
             }
 
             // --- ANIMATED TURNTABLE TONE-ARM ---
-            val minArmAngle = 95f
-            val maxArmAngle = 115f
+            val minArmAngle = 100f
+            val maxArmAngle = 135f
             val armAngle = minArmAngle + (maxArmAngle - minArmAngle) * progress
-            val armBase = Offset(center.x + baseRadius * 1.1f, center.y - baseRadius * 1.1f)
+            val armBase = Offset(center.x + baseRadius * 1.15f, center.y - baseRadius * 0.9f)
             
+            // Tonearm Articulated Base
             drawCircle(
-                color = Color(0xFF0F0F0F),
-                radius = 28.dp.toPx(),
+                color = Color(0xFF111111), // Outer base ring
+                radius = 35.dp.toPx(),
                 center = armBase
             )
             drawCircle(
-                color = softGold.copy(alpha = 0.3f), // Golden touch on base ring
-                radius = 18.dp.toPx(),
+                color = Color(0xFF222222), // Inner base ring
+                radius = 25.dp.toPx(),
+                center = armBase
+            )
+            drawCircle(
+                color = Color(0xFF111111), // Inner base ring
+                radius = 20.dp.toPx(),
+                center = armBase
+            )
+            // Draw counter-weight block behind the base
+            val baseAngleRad = (armAngle + 180f) * kotlin.math.PI / 180.0
+            val counterWeightEnd = Offset(
+                (armBase.x + baseRadius * 0.35f * kotlin.math.cos(baseAngleRad)).toFloat(),
+                (armBase.y + baseRadius * 0.35f * kotlin.math.sin(baseAngleRad)).toFloat()
+            )
+            drawLine(
+                color = softGold,
+                start = armBase,
+                end = counterWeightEnd,
+                strokeWidth = 5.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = Color(0xFF222222), // Heavy counter weight
+                start = Offset(
+                    (armBase.x + baseRadius * 0.25f * kotlin.math.cos(baseAngleRad)).toFloat(),
+                    (armBase.y + baseRadius * 0.25f * kotlin.math.sin(baseAngleRad)).toFloat()
+                ),
+                end = counterWeightEnd,
+                strokeWidth = 14.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            
+            // Draw center pivot of tonearm base
+            drawCircle(
+                color = Color.LightGray,
+                radius = 8.dp.toPx(),
                 center = armBase,
-                style = Stroke(width = 3f)
+                style = Stroke(width = 2.dp.toPx())
+            )
+            drawCircle(
+                color = Color.Black,
+                radius = 4.dp.toPx(),
+                center = armBase
             )
 
-            val armLen = baseRadius * 1.4f
+            // Calculate tonearm geometry
+            val armLen = baseRadius * 1.55f
             val armAngleRad = armAngle * kotlin.math.PI / 180.0
             val kneePoint = Offset(
-                (armBase.x + armLen * 0.8f * kotlin.math.cos(armAngleRad)).toFloat(),
-                (armBase.y + armLen * 0.8f * kotlin.math.sin(armAngleRad)).toFloat()
+                (armBase.x + armLen * 0.85f * kotlin.math.cos(armAngleRad)).toFloat(),
+                (armBase.y + armLen * 0.85f * kotlin.math.sin(armAngleRad)).toFloat()
             )
             val criticalNeedleLength = armLen * 0.2f
-            val needleAngleRad = (armAngle + 25f) * kotlin.math.PI / 180.0
+            val needleAngleRad = (armAngle + 20f) * kotlin.math.PI / 180.0
             val needleTip = Offset(
                 (kneePoint.x + criticalNeedleLength * kotlin.math.cos(needleAngleRad)).toFloat(),
                 (kneePoint.y + criticalNeedleLength * kotlin.math.sin(needleAngleRad)).toFloat()
@@ -372,27 +455,69 @@ fun VinylVisualizer(
 
             // Tone arm stem (Golden Metallic)
             drawLine(
-                color = softGold,
+                color = Color(0xFFC5A059), // Gold tube
                 start = armBase,
                 end = kneePoint,
-                strokeWidth = 3.dp.toPx(),
+                strokeWidth = 6.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            // Add a specular highlight to the arm tube to make it look metallic
+            drawLine(
+                color = Color.White.copy(alpha=0.4f),
+                start = armBase,
+                end = kneePoint,
+                strokeWidth = 2.dp.toPx(),
                 cap = StrokeCap.Round
             )
 
-            // Arm angled head
+            // Arm angled head connection
             drawLine(
-                color = softGold.copy(alpha = 0.7f),
+                color = Color(0xFFC5A059),
                 start = kneePoint,
                 end = needleTip,
-                strokeWidth = 2.22.dp.toPx(),
+                strokeWidth = 5.dp.toPx(),
                 cap = StrokeCap.Round
             )
 
-            // Head cartridge (Luxury Gold dot)
+            // Headshell connector
             drawCircle(
-                color = intenseGold,
-                radius = 4.dp.toPx(),
-                center = needleTip
+                color = Color(0xFF333333),
+                radius = 5.dp.toPx(),
+                center = kneePoint
+            )
+
+            // Headshell (Black Cartridge enclosure)
+            drawLine(
+                color = Color(0xFF222222),
+                start = kneePoint,
+                end = needleTip,
+                strokeWidth = 10.dp.toPx(),
+                cap = StrokeCap.Square
+            )
+            // Finger lift on headshell
+            drawLine(
+                color = Color.LightGray,
+                start = Offset(needleTip.x, needleTip.y),
+                end = Offset(needleTip.x + 8.dp.toPx(), needleTip.y - 8.dp.toPx()),
+                strokeWidth = 2.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            // Cartridge details (dots on headshell)
+            drawCircle(
+                color = Color(0xFFBBBBBB),
+                radius = 1.5.dp.toPx(),
+                center = Offset(
+                    (kneePoint.x + needleTip.x) / 2f + 2.dp.toPx(),
+                    (kneePoint.y + needleTip.y) / 2f
+                )
+            )
+            drawCircle(
+                color = Color(0xFFBBBBBB),
+                radius = 1.5.dp.toPx(),
+                center = Offset(
+                    (kneePoint.x + needleTip.x) / 2f - 2.dp.toPx(),
+                    (kneePoint.y + needleTip.y) / 2f
+                )
             )
         }
     }

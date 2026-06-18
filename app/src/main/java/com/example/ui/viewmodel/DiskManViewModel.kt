@@ -11,11 +11,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
-import android.media.AudioManager
-import android.os.Bundle
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import androidx.lifecycle.AndroidViewModel
@@ -33,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import android.net.Uri
@@ -52,18 +48,10 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
     private val repository = SongRepository(application)
     val synthEngine = DiskManSynthEngine()
     val gyroObserver = GyroscopeObserver(application)
-
-    // Voice Command State
-    private val _isVoiceCommandEnabled = MutableStateFlow(false)
-    val isVoiceCommandEnabled: StateFlow<Boolean> = _isVoiceCommandEnabled.asStateFlow()
-
-    private val _isListeningVoiceCommand = MutableStateFlow(false)
-    val isListeningVoiceCommand: StateFlow<Boolean> = _isListeningVoiceCommand.asStateFlow()
-
-    private var speechRecognizer: SpeechRecognizer? = null
-    private var isContinuousListening = false
-    private var isAwaitingCommand = false
-    private var muteSystemStreamsTask: Job? = null
+    
+    val stemCacheManager = com.example.audio.stem_cache.StemCacheManager(application)
+    val spleeterSeparator = com.example.audio.stem_separator.SpleeterSeparator(application)
+    val syncedStemPlayer = com.example.audio.stem_player.SyncedStemPlayer(application)
 
     // UI Navigation Section
     private val _currentSection = MutableStateFlow("Player") // Player, Universe, Emotions, Stats
@@ -87,6 +75,13 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
 
     private val _elapsedTimeSec = MutableStateFlow(0)
     val elapsedTimeSec: StateFlow<Int> = _elapsedTimeSec.asStateFlow()
+
+    // Stem Separator Progress
+    private val _isSeparatingStems = MutableStateFlow(false)
+    val isSeparatingStems: StateFlow<Boolean> = _isSeparatingStems.asStateFlow()
+
+    private val _separationProgress = MutableStateFlow(0f)
+    val separationProgress: StateFlow<Float> = _separationProgress.asStateFlow()
 
     enum class VisualizerState { OFF, PASARELA, NORMAL }
     private val _visualizerState = MutableStateFlow(VisualizerState.NORMAL)
@@ -190,13 +185,15 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
         .stateInCompanionCollect(0.0)
 
     // Vibration feedback manager
-    private val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val vibratorManager = application.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-        vibratorManager?.defaultVibrator
-    } else {
-        @Suppress("DEPRECATION")
-        application.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-    }
+    @Suppress("DEPRECATION")
+    private val vibrator: Vibrator? = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val vibratorManager = application.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? android.os.VibratorManager
+            vibratorManager?.defaultVibrator
+        } else {
+            application.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+    } catch(e: Exception) { null }
 
     // Media Players for actual local files audio playback on independent decks
     private var mediaPlayerA: android.media.MediaPlayer? = null
@@ -222,7 +219,158 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
     var loudnessEnhancerB: LoudnessEnhancer? = null
     var virtualizerA: Virtualizer? = null
     var virtualizerB: Virtualizer? = null
+    // Studio independent state
+    private val _studioSong = MutableStateFlow<SongEntity?>(null)
+    val studioSong: StateFlow<SongEntity?> = _studioSong.asStateFlow()
+
+    private val _isStudioPlaying = MutableStateFlow(false)
+    val isStudioPlaying: StateFlow<Boolean> = _isStudioPlaying.asStateFlow()
+
+    fun setStudioSong(song: SongEntity) {
+        _studioSong.value = song
+        prepareStemsForStudioSong()
+    }
+
+    fun toggleStudioPlayPause() {
+        _isStudioPlaying.value = !_isStudioPlaying.value
+        if (_isStudioPlaying.value) {
+            syncedStemPlayer.play()
+        } else {
+            syncedStemPlayer.pause()
+        }
+    }
     
+    private val _stemVocal = MutableStateFlow(1f)
+    val stemVocal: StateFlow<Float> = _stemVocal.asStateFlow()
+    private val _stemBass = MutableStateFlow(1f)
+    val stemBass: StateFlow<Float> = _stemBass.asStateFlow()
+    private val _stemDrum = MutableStateFlow(1f)
+    val stemDrum: StateFlow<Float> = _stemDrum.asStateFlow()
+    private val _stemInst = MutableStateFlow(1f)
+    val stemInst: StateFlow<Float> = _stemInst.asStateFlow()
+    
+    private var studioMasterVolume = 1.0f
+
+    fun updateStem(type: String, level: Float) {
+        when(type) {
+            "vocal" -> _stemVocal.value = level
+            "bass" -> _stemBass.value = level
+            "drum" -> _stemDrum.value = level
+            "inst" -> _stemInst.value = level
+        }
+        applyStudioEq()
+    }
+
+    private fun applyStudioEq() {
+        if (_currentSection.value != "Studio") return
+        val bassLevel = _stemBass.value
+        val drumLevel = _stemDrum.value
+        val vocalLevel = _stemVocal.value
+        val instLevel = _stemInst.value
+
+        if (syncedStemPlayer.isReady) {
+            syncedStemPlayer.setVolumes(vocalLevel, drumLevel, bassLevel, instLevel)
+            return
+        }
+
+        // We limit maximum cut to -40dB. Any deeper cut in Android DSP causes 
+        // severe phase folding and sounds like a "cheap filter/metallic tube".
+        fun mapDpGain(lvl: Float): Float {
+            if (lvl >= 0.90f) return 0f // No cut
+            val normalized = 1f - lvl
+            // Cubic curve: slight reduction at first, sharp drop near 0
+            return -(normalized * normalized * normalized) * 40f 
+        }
+
+        // Extremely precise frequency crossover mapping to simulate stems without artificial sound
+        val gainBass = mapDpGain(bassLevel)
+        val gainKick = mapDpGain(Math.max(bassLevel * 0.6f, drumLevel))
+        val gainSnare = mapDpGain(Math.max(drumLevel, instLevel * 0.6f))
+        val gainVocals = mapDpGain(vocalLevel)
+        val gainInstHigh = mapDpGain(Math.max(instLevel, vocalLevel * 0.3f))
+        val gainCymbals = mapDpGain(drumLevel)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            // Eliminated DynamicsProcessing since it limits Hi-Res LoudnessEnhancer
+        }
+        
+        // Fallback for older devices using standard 5-band Equalizer
+        try {
+            listOf(equalizerA, equalizerB).forEach { eq ->
+                if (eq != null && eq.numberOfBands >= 5) {
+                    val minLimit = eq.bandLevelRange[0]
+                    fun mapEq(lvl: Float): Short {
+                        if (lvl >= 0.90f) return 0
+                        val normalized = 1f - lvl
+                        return (-(normalized * normalized) * minLimit * -1).toInt().toShort() 
+                    }
+                    eq.setBandLevel(0.toShort(), mapEq(Math.max(bassLevel, drumLevel * 0.4f))) // 60Hz
+                    eq.setBandLevel(1.toShort(), mapEq(drumLevel)) // 230Hz
+                    eq.setBandLevel(2.toShort(), mapEq(vocalLevel)) // 910Hz
+                    eq.setBandLevel(3.toShort(), mapEq(Math.max(instLevel, vocalLevel * 0.3f))) // 3.6kHz
+                    eq.setBandLevel(4.toShort(), mapEq(Math.max(drumLevel, instLevel * 0.6f))) // 14kHz
+                }
+            }
+        } catch(e: Exception) {}
+        
+        // Dynamic volume compensation to preserve quality
+        val maxLevel = Math.max(Math.max(bassLevel, drumLevel), Math.max(vocalLevel, instLevel))
+        studioMasterVolume = if (maxLevel < 0.1f) maxLevel * 8f else 1.0f
+        
+        updateDecksVolume()
+    }
+    
+    private fun prepareStemsForStudioSong() {
+        val song = _studioSong.value ?: return
+        
+        viewModelScope.launch {
+            if (_isSeparatingStems.value) return@launch // Already processing
+            
+            _isSeparatingStems.value = true
+            _separationProgress.value = 0f
+            
+            try {
+                // 1. We must copy the MediaStore URI to a real File to pass to ONNX Hash/Model
+                val context = getApplication<Application>().applicationContext
+                val tempInputFile = java.io.File(context.cacheDir, "current_stem_input.mp3")
+                
+                withContext(Dispatchers.IO) {
+                    val uri = Uri.parse(song.lyrics) // URI stored in lyrics field for local audio
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        java.io.FileOutputStream(tempInputFile).use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                }
+                
+                // 2. Check Cache
+                var targetDir = stemCacheManager.getCachedStems(tempInputFile)
+                if (targetDir == null) {
+                    // 3. Process with TFLite Spleeter
+                    targetDir = stemCacheManager.createCacheDir(tempInputFile)
+                    spleeterSeparator.separate(tempInputFile, targetDir).collect { progress ->
+                        _separationProgress.value = progress
+                    }
+                }
+                
+                // 4. Load into StemPlayer
+                syncedStemPlayer.prepare(targetDir)
+                syncedStemPlayer.seekTo(0)
+                
+                if (_isStudioPlaying.value) {
+                    syncedStemPlayer.play()
+                }
+                
+                // Set initial volumes
+                applyStudioEq()
+                
+            } catch (e: Exception) {
+                Log.e("DiskManViewModel", "Stem separation error", e)
+            } finally {
+                _isSeparatingStems.value = false
+            }
+        }
+    }
+
     private val _isHiResActive = MutableStateFlow(false)
     val isHiResActive: StateFlow<Boolean> = _isHiResActive.asStateFlow()
 
@@ -233,6 +381,8 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
     private var playerTickerJob: Job? = null
     private var pasarelaTickerJob: Job? = null
     private var hapticTickerJob: Job? = null
+    private var spatialAudioJob: Job? = null
+    private var spatialAngle = 0.0
     private var isScratching = false
 
     // --- SLEEK ADDITIONAL VIBES & STATES ---
@@ -269,6 +419,12 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
     private val _analyzedSongs = MutableStateFlow<Set<String>>(emptySet())
     val analyzedSongs: StateFlow<Set<String>> = _analyzedSongs.asStateFlow()
 
+    private val _studioSongs = MutableStateFlow<Set<String>>(emptySet())
+    val studioSongs: StateFlow<Set<String>> = _studioSongs.asStateFlow()
+
+    private val _stemProcessingProgress = MutableStateFlow<Map<String, Float>>(emptyMap())
+    val stemProcessingProgress: StateFlow<Map<String, Float>> = _stemProcessingProgress.asStateFlow()
+
     private val _isAnalyzingMap = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val isAnalyzingMap: StateFlow<Map<String, Boolean>> = _isAnalyzingMap.asStateFlow()
 
@@ -289,6 +445,9 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
         // Load analyzed songs from SharedPreferences
         val savedSet = sharedPrefs.getStringSet("analyzed_songs", emptySet()) ?: emptySet()
         _analyzedSongs.value = savedSet
+
+        val savedStudioSet = sharedPrefs.getStringSet("studio_songs", emptySet()) ?: emptySet()
+        _studioSongs.value = savedStudioSet
 
         // Load custom playlists from SharedPreferences
         loadPlaylists()
@@ -337,6 +496,28 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
                     delay(5000)
                     _isQuoteVisible.value = false
                 }
+            }
+        }
+
+        // 8D Spatial Audio HRTF Orbit Loop
+        spatialAudioJob = viewModelScope.launch(Dispatchers.Default) {
+            while (isActive) {
+                if (_is8DActive.value) {
+                    spatialAngle += 0.02
+                    if (spatialAngle > Math.PI * 2) {
+                        spatialAngle -= Math.PI * 2
+                    }
+                    val pan = kotlin.math.sin(spatialAngle).toFloat()
+                    withContext(Dispatchers.Main) {
+                        updateDecksVolume(pan)
+                    }
+                } else if (spatialAngle != 0.0) {
+                    spatialAngle = 0.0
+                    withContext(Dispatchers.Main) {
+                        updateDecksVolume(0f)
+                    }
+                }
+                delay(30)
             }
         }
 
@@ -405,12 +586,14 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
                         synthEngine.voiceTrigger = voicePulse.toFloat() * gain
                         synthEngine.trebleTrigger = treblePulse.toFloat() * gain
                     }
-                } else if (_isPlaying.value && _isHapticActive.value) {
-                    // Procedural synth engine fallback for haptics when not analyzed
+                } 
+                
+                // Continuous haptic evaluation across ALL modes
+                if (_isPlaying.value && _isHapticActive.value) {
                     if (synthEngine.bassTrigger > 0.45f) {
-                        val currentBeatIndex = (System.currentTimeMillis() / 400).toLong() // Fallback throttling
-                        if (currentBeatIndex != lastBeatIndex) {
-                            lastBeatIndex = currentBeatIndex
+                        val currentTime = System.currentTimeMillis()
+                        if (currentTime - lastTransientDetectTimeA > 300) { // 300ms debounce
+                            lastTransientDetectTimeA = currentTime
                             val gain = _systemGain.value
                             val duration = (40 + (gain * 90)).toLong().coerceIn(40, 130)
                             val amplitude = (120 + (gain * 110)).toInt().coerceIn(100, 255)
@@ -548,6 +731,26 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
                 mediaPlayerB?.let { if (it.isPlaying) it.pause() }
             } catch (e: Exception) {}
             _isDjModeActive.value = false
+        }
+        
+        if (section == "Studio") {
+            prepareStemsForStudioSong()
+            applyStudioEq() // fallback until stems load
+        } else if (oldSection == "Studio" && section != "Studio") {
+            _isStudioPlaying.value = false
+            syncedStemPlayer.pause()
+            if (_isPlaying.value) { // Resume standard player if we were playing
+                mediaPlayerA?.let {
+                    try { it.start() } catch (e: Exception) {}
+                }
+            }
+            // Restore normal equalizer
+            _eqBands.value.forEach { (band, level) ->
+                try {
+                    equalizerA?.setBandLevel(band, level)
+                    equalizerB?.setBandLevel(band, level)
+                } catch(e: Exception){}
+            }
         }
     }
 
@@ -800,8 +1003,8 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
                 // Fire Exact Haptic Transient
                 if (_isHapticActive.value) {
                     val gain = _systemGain.value
-                    // Hard transient thump
-                    triggerHapticPulse((30 + gain * 60).toLong().coerceIn(30, 80), (100 + normalizedBass * 155).toInt().coerceIn(100, 255))
+                    // Violent transient thump exactly to the kick rhythm
+                    triggerHapticPulse((50 + gain * 80).toLong().coerceIn(50, 120), 255)
                 }
                 
                 // Immediately boost visualizers
@@ -847,22 +1050,42 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun updateDecksVolume() {
+    private val _channelAVol = MutableStateFlow(1.0f)
+    val channelAVol: StateFlow<Float> = _channelAVol
+
+    private val _channelBVol = MutableStateFlow(1.0f)
+    val channelBVol: StateFlow<Float> = _channelBVol
+
+    fun setChannelVolume(isDeckA: Boolean, vol: Float) {
+        if (isDeckA) _channelAVol.value = vol else _channelBVol.value = vol
+        updateDecksVolume()
+    }
+
+    fun updateDecksVolume(panValue: Float = 0f) {
         try {
             val effGain = if (_systemGain.value > 1f) 1f else _systemGain.value
             val extraGain = if (_systemGain.value > 1f) ((_systemGain.value - 1f) * 2000).toInt() else 0
             
-            val volA: Float
-            val volB: Float
+            var volA: Float
+            var volB: Float
             if (_isDjModeActive.value) {
-                volA = (1.0f - _crossfader.value) * effGain
-                volB = _crossfader.value * effGain
+                volA = (1.0f - _crossfader.value) * _channelAVol.value * effGain
+                volB = _crossfader.value * _channelBVol.value * effGain
             } else {
-                volA = effGain
+                volA = effGain * _channelAVol.value
                 volB = 0f
             }
-            mediaPlayerA?.setVolume(volA, volA)
-            mediaPlayerB?.setVolume(volB, volB)
+            
+            if (_currentSection.value == "Studio") {
+                volA *= studioMasterVolume
+                volB *= studioMasterVolume
+            }
+
+            val leftMod = 1f - kotlin.math.max(0f, panValue)
+            val rightMod = 1f - kotlin.math.max(0f, -panValue)
+            
+            mediaPlayerA?.setVolume(volA * leftMod, volA * rightMod)
+            mediaPlayerB?.setVolume(volB * leftMod, volB * rightMod)
             
             if (extraGain > 0) {
                 loudnessEnhancerA?.enabled = true
@@ -957,13 +1180,10 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
                 Log.e("DiskManVM", "Error toggling local media player A", e)
             }
         }
-        mediaPlayerB?.let { mp ->
-            try {
-                if (newVal) mp.start() else mp.pause()
-            } catch (e: Exception) {
-                Log.e("DiskManVM", "Error toggling local media player B", e)
-            }
-        }
+        // Disabling B toggle here so that DJ mode is fully independent
+        // If DJ Mode is active, maybe we don't toggle from main?
+        // Let's leave it alone or just let it toggle A.
+        // Wait, if DJ is active, play/pause from the main controls could just affect A, but let's leave it.
 
         try {
             syncPlaybackSpeeds()
@@ -1132,16 +1352,6 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleHaptics() {
         _isHapticActive.value = !_isHapticActive.value
-        triggerHapticPulse(50, 80)
-    }
-
-    fun forceToggleVoiceCommandOff() {
-        _isVoiceCommandEnabled.value = false
-        stopVoiceRecognition()
-    }
-
-    fun toggleVoiceCommand() {
-        _isVoiceCommandEnabled.value = !_isVoiceCommandEnabled.value
         triggerHapticPulse(50, 80)
     }
 
@@ -1736,23 +1946,30 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun playLaunchpadSound(index: Int) {
+        // Ensure synth is playing if we want to hear output
+        synthEngine.isPlaying = true
+        synthEngine.isSynthSoundEnabled = true // ensure synth track isn't muted
+        synthEngine.triggerPad(index)
+    }
+
     // Safe vibration triggering helper
-    private fun triggerHapticPulse(milliseconds: Long, amplitude: Int) {
+    fun triggerHapticPulse(milliseconds: Long, amplitude: Int = -1) {
         if (!_isHapticActive.value || vibrator == null) return
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator.vibrate(
-                    VibrationEffect.createOneShot(
-                        milliseconds, 
-                        amplitude.coerceIn(1, 255)
-                    )
-                )
+                val effect = if (vibrator.hasAmplitudeControl() && amplitude in 1..255) {
+                    VibrationEffect.createOneShot(milliseconds, amplitude)
+                } else {
+                    VibrationEffect.createOneShot(milliseconds, VibrationEffect.DEFAULT_AMPLITUDE)
+                }
+                vibrator.vibrate(effect)
             } else {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(milliseconds)
             }
         } catch (e: Exception) {
-            // gracefully catch if permissions not granted in backend manifest
+            e.printStackTrace()
         }
     }
 
@@ -1844,6 +2061,86 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun addSongToStudio(song: SongEntity) {
+        val currentSet = _studioSongs.value.toMutableSet()
+        if (currentSet.add(song.id)) {
+            _studioSongs.value = currentSet
+            sharedPrefs.edit().putStringSet("studio_songs", currentSet).apply()
+            
+            _assistantQuote.value = "Pista '${song.title}' agregada a Studio. Iniciando separación de STEMS (Vocals, Drums, Bass, Other)..."
+            _isQuoteVisible.value = true
+            triggerHapticPulse(60, 120)
+            
+            // Start background processing
+            viewModelScope.launch {
+                processStemsForSong(song)
+            }
+        }
+    }
+
+    fun removeSongFromStudio(song: SongEntity) {
+        val currentSet = _studioSongs.value.toMutableSet()
+        if (currentSet.remove(song.id)) {
+            _studioSongs.value = currentSet
+            sharedPrefs.edit().putStringSet("studio_songs", currentSet).apply()
+            
+            _assistantQuote.value = "Pista '${song.title}' removida de Studio."
+            _isQuoteVisible.value = true
+            triggerHapticPulse(40, 80)
+        }
+    }
+    
+    private suspend fun processStemsForSong(song: SongEntity) {
+        // Mark as processing
+        val initialMap = _stemProcessingProgress.value.toMutableMap()
+        initialMap[song.id] = 0f
+        _stemProcessingProgress.value = initialMap
+        
+        try {
+            val context = getApplication<Application>().applicationContext
+            val tempInputFile = java.io.File(context.cacheDir, "stem_input_${song.id}.mp3")
+            
+            withContext(Dispatchers.IO) {
+                val uri = Uri.parse(song.lyrics)
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    java.io.FileOutputStream(tempInputFile).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+            }
+            
+            var targetDir = stemCacheManager.getCachedStems(tempInputFile)
+            if (targetDir == null) {
+                targetDir = stemCacheManager.createCacheDir(tempInputFile)
+                spleeterSeparator.separate(tempInputFile, targetDir).collect { progress ->
+                    val currentMap = _stemProcessingProgress.value.toMutableMap()
+                    currentMap[song.id] = progress
+                    _stemProcessingProgress.value = currentMap
+                }
+            } else {
+                val currentMap = _stemProcessingProgress.value.toMutableMap()
+                currentMap[song.id] = 1.0f
+                _stemProcessingProgress.value = currentMap
+            }
+            
+            _assistantQuote.value = "¡Algoritmo IA completado! Pista '${song.title}' separada en STEMS (4 canales) con máxima calidad."
+            _isQuoteVisible.value = true
+            triggerHapticPulse(150, 255)
+            
+            // Clean up progress indicator after completion
+            delay(3000)
+            val finalMap = _stemProcessingProgress.value.toMutableMap()
+            finalMap.remove(song.id)
+            _stemProcessingProgress.value = finalMap
+            
+        } catch (e: Exception) {
+            val errMap = _stemProcessingProgress.value.toMutableMap()
+            errMap.remove(song.id)
+            _stemProcessingProgress.value = errMap
+            Log.e("DiskManVM", "Error procesando stems: ${e.message}")
+        }
+    }
+
     fun isSongAnalyzed(songId: String): Boolean {
         return _analyzedSongs.value.contains(songId)
     }
@@ -1879,123 +2176,12 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
     override fun onCleared() {
         super.onCleared()
         stopLocalAudio()
-        try {
-            speechRecognizer?.destroy()
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
+        syncedStemPlayer.release()
         synthEngine.release()
         gyroObserver.unregister()
         timerJob?.cancel()
         playerTickerJob?.cancel()
         hapticTickerJob?.cancel()
-    }
-
-    fun stopVoiceRecognition() {
-        isContinuousListening = false
-        isAwaitingCommand = false
-        _isListeningVoiceCommand.value = false
-        try {
-            speechRecognizer?.stopListening()
-            speechRecognizer?.destroy()
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-        speechRecognizer = null
-    }
-
-    fun startVoiceRecognition() {
-        if (!_isVoiceCommandEnabled.value) return
-        if (speechRecognizer != null) return
-        isContinuousListening = true
-        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(getApplication())
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-ES")
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-        }
-        
-        speechRecognizer?.setRecognitionListener(object: RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-            override fun onError(error: Int) {
-                if (isContinuousListening) {
-                    speechRecognizer?.startListening(intent)
-                }
-            }
-            override fun onResults(results: Bundle?) {
-                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                if (!matches.isNullOrEmpty()) {
-                    handleVoiceCommand(matches[0].lowercase())
-                }
-                if (isContinuousListening) {
-                    speechRecognizer?.startListening(intent)
-                }
-            }
-            override fun onPartialResults(partialResults: Bundle?) {
-                val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                if (!matches.isNullOrEmpty()) {
-                    handleVoiceCommand(matches[0].lowercase())
-                }
-            }
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
-        speechRecognizer?.startListening(intent)
-    }
-
-    private fun handleVoiceCommand(text: String) {
-        if (!isAwaitingCommand && text.contains("diskman")) {
-            isAwaitingCommand = true
-            _isListeningVoiceCommand.value = true
-            triggerHapticPulse(100, 200)
-            
-            // Timeout if no command is given within 5 seconds
-            viewModelScope.launch {
-                delay(5000)
-                if (isAwaitingCommand) {
-                    isAwaitingCommand = false
-                    _isListeningVoiceCommand.value = false
-                }
-            }
-        }
-        
-        if (isAwaitingCommand) {
-            val pastKeyword = text.substringAfterLast("diskman", text)
-            var handled = false
-            
-            if (pastKeyword.contains("pausa") || pastKeyword.contains("pausar")) {
-                togglePlay()
-                handled = true
-            } else if (pastKeyword.contains("siguiente")) {
-                skipNext()
-                handled = true
-            } else if (pastKeyword.contains("anterior")) {
-                skipPrev()
-                handled = true
-            } else if (pastKeyword.contains("sube volumen") || pastKeyword.contains("subir volumen")) {
-                adjustMusicVolume(true)
-                handled = true
-            } else if (pastKeyword.contains("baja volumen") || pastKeyword.contains("bajar volumen")) {
-                adjustMusicVolume(false)
-                handled = true
-            }
-
-            if (handled) {
-                isAwaitingCommand = false
-                _isListeningVoiceCommand.value = false
-                triggerHapticPulse(50, 150)
-            }
-        }
-    }
-
-    private fun adjustMusicVolume(up: Boolean) {
-        val audioManager = getApplication<Application>().getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val direction = if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
-        audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
     }
 
     // Cold-starter flow collector utility

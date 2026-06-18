@@ -52,6 +52,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -263,41 +265,23 @@ fun DiskManApp(viewModel: DiskManViewModel) {
     val activeSection by viewModel.currentSection.collectAsState()
     val activeVisualizer by viewModel.activeVisualizer.collectAsState()
     val isImmersiveMode by viewModel.isImmersiveMode.collectAsState()
-    val isListeningVoiceCommand by viewModel.isListeningVoiceCommand.collectAsState()
 
     val context = LocalContext.current
     
-    val voiceEnabled by viewModel.isVoiceCommandEnabled.collectAsState()
-    val voicePermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        if (isGranted) {
-            viewModel.startVoiceRecognition()
-        } else {
-            viewModel.forceToggleVoiceCommandOff()
-        }
-    }
-
-    LaunchedEffect(voiceEnabled) {
-        if (voiceEnabled) {
-            val hasPermission = ContextCompat.checkSelfPermission(
-                context,
-                android.Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            if (hasPermission) {
-                viewModel.startVoiceRecognition()
-            } else {
-                voicePermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
-            }
-        } else {
-            viewModel.stopVoiceRecognition()
-        }
-    }
-
     val contextForRotation = context
     LaunchedEffect(isImmersiveMode, activeSection) {
         val activity = contextForRotation as? Activity
         activity?.let {
+            val insetsController = androidx.core.view.WindowCompat.getInsetsController(it.window, it.window.decorView)
+            val isFullScreen = activeSection == "DJ" || isImmersiveMode
+            
+            if (isFullScreen) {
+                insetsController.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                insetsController.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            } else {
+                insetsController.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            }
+
             try {
                 if (activeSection == "DJ") {
                     it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
@@ -343,7 +327,7 @@ fun DiskManApp(viewModel: DiskManViewModel) {
         modifier = Modifier.fillMaxSize(),
         contentWindowInsets = WindowInsets.systemBars,
         bottomBar = {
-            if (!isImmersiveMode && activeSection != "DJ") {
+            if (!isImmersiveMode && activeSection != "DJ" && activeSection != "Studio") {
                 DiskManBottomNavigation(
                     activeSection = activeSection,
                     onSectionSelected = {
@@ -418,7 +402,10 @@ fun DiskManApp(viewModel: DiskManViewModel) {
                         )
                     }
                     "DJ" -> {
-                        DjConsoleSection(viewModel = viewModel)
+                        com.example.ui.components.DjConsoleSection(viewModel = viewModel)
+                    }
+                    "Studio" -> {
+                        com.example.ui.components.StudioSection(viewModel = viewModel)
                     }
                 }
             }
@@ -446,7 +433,7 @@ fun DiskManApp(viewModel: DiskManViewModel) {
             }
 
             // Floating mini player if not on Player section or DJ section
-            if (activeSection != "Player" && activeSection != "DJ" && currentSong != null && !isImmersiveMode) {
+            if (activeSection != "Player" && activeSection != "DJ" && activeSection != "Studio" && currentSong != null && !isImmersiveMode) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -475,43 +462,6 @@ fun DiskManApp(viewModel: DiskManViewModel) {
                 com.example.ui.components.RetroDancerEasterEgg()
             }
 
-            // Voice Command Active Overlay
-            AnimatedVisibility(
-                visible = isListeningVoiceCommand,
-                enter = fadeIn() + slideInVertically(initialOffsetY = { -it }),
-                exit = fadeOut() + slideOutVertically(targetOffsetY = { -it }),
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 80.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0xCC000000))
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val infiniteTransition = rememberInfiniteTransition()
-                    val pulse by infiniteTransition.animateFloat(
-                        initialValue = 0.5f,
-                        targetValue = 1.0f,
-                        animationSpec = infiniteRepeatable(tween(500), repeatMode = RepeatMode.Reverse)
-                    )
-                    Icon(
-                        imageVector = Icons.Default.Mic,
-                        contentDescription = "Escuchando Comando",
-                        tint = Color.Red.copy(alpha = pulse),
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "ESCUCHANDO ORDEN...",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        letterSpacing = 1.sp
-                    )
-                }
-            }
         }
     }
 
@@ -980,35 +930,69 @@ fun PlayerSection(
                     )
                 }
                 
-                // DJ Button in top end
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .background(Color(0xFFFF5500).copy(alpha = 0.15f), RoundedCornerShape(12.dp))
-                        .border(BorderStroke(1.dp, Color(0xFFFF5500).copy(alpha = 0.4f)), RoundedCornerShape(12.dp))
-                        .clickable { viewModel.setSection("DJ") }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center
+                // DJ and Studio Buttons in top end
+                Row(
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
+                    Box(
+                        modifier = Modifier
+                            .background(Color(0xFF00AAFF).copy(alpha = 0.15f), RoundedCornerShape(12.dp))
+                            .border(BorderStroke(1.dp, Color(0xFF00AAFF).copy(alpha = 0.4f)), RoundedCornerShape(12.dp))
+                            .clickable { viewModel.setSection("Studio") }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Equalizer,
-                            contentDescription = "DJ",
-                            tint = Color(0xFFFF5500),
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "DJ",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                            letterSpacing = 1.sp
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MusicVideo,
+                                contentDescription = "Studio",
+                                tint = Color(0xFF00AAFF),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "STUDIO",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                letterSpacing = 1.sp
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .background(Color(0xFFFF5500).copy(alpha = 0.15f), RoundedCornerShape(12.dp))
+                            .border(BorderStroke(1.dp, Color(0xFFFF5500).copy(alpha = 0.4f)), RoundedCornerShape(12.dp))
+                            .clickable { viewModel.setSection("DJ") }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Equalizer,
+                                contentDescription = "DJ",
+                                tint = Color(0xFFFF5500),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "DJ",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                letterSpacing = 1.sp
+                            )
+                        }
                     }
                 }
             }
@@ -1106,54 +1090,135 @@ fun PlayerSection(
                     .fillMaxWidth()
                     .padding(horizontal = 22.dp, vertical = 6.dp)
             ) {
-                val visualizerState by viewModel.visualizerState.collectAsState()
-                
-                Box(
-                    modifier = Modifier
-                        .padding(bottom = 12.dp)
-                        .background(
-                            when (visualizerState) {
-                                com.example.ui.viewmodel.DiskManViewModel.VisualizerState.PASARELA -> Color.Red.copy(alpha = 0.2f)
-                                com.example.ui.viewmodel.DiskManViewModel.VisualizerState.OFF -> Color.Gray.copy(alpha = 0.15f)
-                                else -> Color.White.copy(alpha = 0.1f)
-                            },
-                            RoundedCornerShape(8.dp)
-                        )
-                        .border(
-                            1.dp,
-                            when (visualizerState) {
-                                com.example.ui.viewmodel.DiskManViewModel.VisualizerState.PASARELA -> Color.Red
-                                com.example.ui.viewmodel.DiskManViewModel.VisualizerState.OFF -> Color.Gray
-                                else -> Color.White.copy(alpha = 0.3f)
-                            },
-                            RoundedCornerShape(8.dp)
-                        )
-                        .pointerInput(Unit) {
-                            detectTapGestures(
-                                onTap = { viewModel.toggleVisualizerState() },
-                                onLongPress = { showVisualizerMenu = true }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
+                ) {
+                    val visualizerState by viewModel.visualizerState.collectAsState()
+                    Box(
+                        modifier = Modifier
+                            .background(
+                                when (visualizerState) {
+                                    com.example.ui.viewmodel.DiskManViewModel.VisualizerState.PASARELA -> Color.Red.copy(alpha = 0.2f)
+                                    com.example.ui.viewmodel.DiskManViewModel.VisualizerState.OFF -> Color.Gray.copy(alpha = 0.15f)
+                                    else -> Color.White.copy(alpha = 0.1f)
+                                },
+                                RoundedCornerShape(8.dp)
+                            )
+                            .border(
+                                1.dp,
+                                when (visualizerState) {
+                                    com.example.ui.viewmodel.DiskManViewModel.VisualizerState.PASARELA -> Color.Red
+                                    com.example.ui.viewmodel.DiskManViewModel.VisualizerState.OFF -> Color.Gray
+                                    else -> Color.White.copy(alpha = 0.3f)
+                                },
+                                RoundedCornerShape(8.dp)
+                            )
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onTap = { viewModel.toggleVisualizerState() },
+                                    onLongPress = { showVisualizerMenu = true }
+                                )
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (visualizerState == com.example.ui.viewmodel.DiskManViewModel.VisualizerState.OFF) {
+                                Icon(imageVector = Icons.Default.VisibilityOff, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(12.dp))
+                            } else {
+                                Icon(imageVector = Icons.Default.Camera, contentDescription = null, tint = if(visualizerState == com.example.ui.viewmodel.DiskManViewModel.VisualizerState.PASARELA) Color.Red else Color.White, modifier = Modifier.size(12.dp))
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "VISUALES",
+                                color = when (visualizerState) {
+                                    com.example.ui.viewmodel.DiskManViewModel.VisualizerState.PASARELA -> Color.Red
+                                    com.example.ui.viewmodel.DiskManViewModel.VisualizerState.OFF -> Color.Gray
+                                    else -> Color.White
+                                },
+                                fontSize = 9.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
                             )
                         }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (visualizerState == com.example.ui.viewmodel.DiskManViewModel.VisualizerState.OFF) {
-                            Icon(imageVector = Icons.Default.VisibilityOff, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(12.dp))
-                        } else {
-                            Icon(imageVector = Icons.Default.Camera, contentDescription = null, tint = if(visualizerState == com.example.ui.viewmodel.DiskManViewModel.VisualizerState.PASARELA) Color.Red else Color.White, modifier = Modifier.size(12.dp))
+                    }
+
+                    var showAddPlaylistDialog by remember { mutableStateOf(false) }
+                    IconButton(
+                        onClick = { showAddPlaylistDialog = true }
+                    ) {
+                        Icon(imageVector = Icons.Default.Add, contentDescription = "Añadir a Playlist", tint = Color.White)
+                    }
+
+                    if (showAddPlaylistDialog) {
+                        val playlists by viewModel.playlists.collectAsState()
+                        var newPlaylistName by remember { mutableStateOf("") }
+                        androidx.compose.ui.window.Dialog(onDismissRequest = { showAddPlaylistDialog = false }) {
+                            androidx.compose.foundation.layout.Column(
+                                modifier = Modifier
+                                    .background(Color(0xFF0C0C0C), RoundedCornerShape(12.dp))
+                                    .border(1.dp, Color(0xFF222222), RoundedCornerShape(12.dp))
+                                    .padding(16.dp)
+                                    .fillMaxWidth()
+                            ) {
+                                Text("AÑADIR A PLAYLIST", color = Color.White, fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                                Spacer(modifier = Modifier.height(16.dp))
+                                
+                                playlists.keys.forEach { pName ->
+                                    val inPlaylist = playlists[pName]?.contains(currentSong.id) == true
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp)
+                                            .clickable {
+                                                if (!inPlaylist) {
+                                                    viewModel.addSongToPlaylist(pName, currentSong.id)
+                                                    showAddPlaylistDialog = false
+                                                }
+                                            },
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(imageVector = Icons.Default.LibraryMusic, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(text = pName, color = Color.White, fontSize = 12.sp)
+                                        Spacer(modifier = Modifier.weight(1f))
+                                        if (inPlaylist) {
+                                            Icon(imageVector = Icons.Default.Check, contentDescription = null, tint = Color(0xFFFF5500), modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(16.dp))
+                                OutlinedTextField(
+                                    value = newPlaylistName,
+                                    onValueChange = { newPlaylistName = it },
+                                    placeholder = { Text("Nueva Playlist...") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = Color(0xFFFF5500),
+                                        unfocusedBorderColor = Color(0xFF333333),
+                                        focusedTextColor = Color.White,
+                                        unfocusedTextColor = Color.White
+                                    )
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Button(
+                                    onClick = { 
+                                        if (newPlaylistName.isNotBlank()) {
+                                            viewModel.createPlaylist(newPlaylistName)
+                                            viewModel.addSongToPlaylist(newPlaylistName, currentSong.id)
+                                            showAddPlaylistDialog = false
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF5500)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("CREAR Y AÑADIR")
+                                }
+                            }
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "VISUALES",
-                            color = when (visualizerState) {
-                                com.example.ui.viewmodel.DiskManViewModel.VisualizerState.PASARELA -> Color.Red
-                                com.example.ui.viewmodel.DiskManViewModel.VisualizerState.OFF -> Color.Gray
-                                else -> Color.White
-                            },
-                            fontSize = 9.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold
-                        )
                     }
                 }
 
@@ -1199,45 +1264,12 @@ fun PlayerSection(
                         
                         Spacer(modifier = Modifier.height(6.dp))
                         
-                        // Sleek AI Sentiment/Frequency capsule along with Beat Analyzer Button & Indicator
+                        // Sleek Extras Row (Beat Analyzer, Hi-Res, 3D)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .background(Color.White.copy(alpha = 0.05f), RoundedCornerShape(12.dp))
-                                    .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.1f)), RoundedCornerShape(12.dp))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
-                            ) {
-                                val infiniteTransition = rememberInfiniteTransition(label = "pulse")
-                                val pulseAlpha by infiniteTransition.animateFloat(
-                                    initialValue = 0.35f,
-                                    targetValue = 1.0f,
-                                    animationSpec = infiniteRepeatable(
-                                        animation = tween(1000, easing = LinearEasing),
-                                        repeatMode = RepeatMode.Reverse
-                                    ),
-                                    label = "pulse"
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .background(Color(0xFFE040FB).copy(alpha = pulseAlpha), CircleShape) // Fuchsia-500
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "${currentSong.emotion.uppercase()}  •  ${currentSong.bpm} BPM",
-                                    color = Color.White.copy(alpha = 0.7f),
-                                    fontSize = 8.5.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Medium,
-                                    letterSpacing = 0.5.sp
-                                )
-                            }
-
                             // Interactive Quantum Beat-Analysis Core
                             val analyzedSongs by viewModel.analyzedSongs.collectAsState()
                             val isAnalyzingMap by viewModel.isAnalyzingMap.collectAsState()
@@ -1315,7 +1347,7 @@ fun PlayerSection(
                                 }
                             }
                             
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             
                             // HI-RES Extra button
                             val isHiResActive by viewModel.isHiResActive.collectAsState()
@@ -1337,6 +1369,34 @@ fun PlayerSection(
                                 Text(
                                     text = "HI-RES",
                                     color = if (isHiResActive) Color(0xFFFFD700) else Color.White.copy(alpha = 0.7f),
+                                    fontSize = 8.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(4.dp))
+                            
+                            // 3D Spatial Audio (HRTF) toggle
+                            val model8DActive by viewModel.is8DActive.collectAsState()
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .background(if (model8DActive) Color(0xFF00E5FF).copy(alpha = 0.2f) else Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                                    .border(BorderStroke(1.dp, if (model8DActive) Color(0xFF00E5FF) else Color.White.copy(alpha = 0.2f)), RoundedCornerShape(12.dp))
+                                    .clickable { viewModel.toggle8D() }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SpatialAudio,
+                                    contentDescription = "3D HRTF Audio",
+                                    tint = if (model8DActive) Color(0xFF00E5FF) else Color.White.copy(alpha = 0.5f),
+                                    modifier = Modifier.size(10.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "3D",
+                                    color = if (model8DActive) Color(0xFF00E5FF) else Color.White.copy(alpha = 0.7f),
                                     fontSize = 8.sp,
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.Bold
@@ -2301,7 +2361,7 @@ fun EmotionsSection(
             onDismissRequest = { songToAddToPlaylist = null },
             title = {
                 Text(
-                    text = "AGREGAR A PLAYLIST",
+                    text = "AGREGAR A...",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
@@ -2315,6 +2375,35 @@ fun EmotionsSection(
                         color = Color.Gray,
                         fontSize = 11.sp
                     )
+                    
+                    // Botón para Studio
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF141414)),
+                        border = BorderStroke(1.dp, Color(0xFF00AAFF)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                viewModel.addSongToStudio(targetSong)
+                                songToAddToPlaylist = null
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.GraphicEq,
+                                contentDescription = "Studio",
+                                tint = Color(0xFF00AAFF),
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text("STUDIO (PROCESAR STEMS)", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    
+                    HorizontalDivider(color = Color(0xFF333333))
+                    Text("PLAYLISTS", color = Color.Gray, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                     
                     if (playlists.isEmpty()) {
                         Text(
@@ -2979,7 +3068,7 @@ fun StatsSection(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            val tabsList = listOf("Actividad", "Cosmos", "Logros", "Favoritos")
+            val tabsList = listOf("Actividad", "Cosmos", "Logros")
             tabsList.forEach { tab ->
                 val isSelected = activeSubTab == tab
                 Box(
@@ -3108,37 +3197,6 @@ fun StatsSection(
             "Logros" -> {
                 StatsAchievementsSection(viewModel = viewModel, completed = completedAchievements)
             }
-            "Favoritos" -> {
-                val favoriteSongs = songs.filter { it.isFavorite }
-                if (favoriteSongs.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("No hay canciones favoritas.", color = Color.Gray, fontSize = 12.sp)
-                    }
-                } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
-                        items(favoriteSongs) { song ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(Color(0xFF080808), RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        viewModel.setSong(song)
-                                        viewModel.setSection("Player")
-                                    }
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.Favorite, contentDescription = null, tint = Color(0xFFFF5500), modifier = Modifier.size(24.dp))
-                                Spacer(modifier = Modifier.width(16.dp))
-                                Column {
-                                    Text(song.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                    Text(song.artist, color = Color.Gray, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -3156,8 +3214,13 @@ fun MetricRow(label: String, value: String, color: Color) {
 // DUAL DECK DJ MODE SECTION
 // -------------------------------------------------------------
 @Composable
-fun DjConsoleSection(viewModel: DiskManViewModel) {
+fun OldDjConsoleSection(viewModel: DiskManViewModel) {
     val songs by viewModel.songs.collectAsState()
+    val studioSongsIds by viewModel.studioSongs.collectAsState()
+    val studioSongs = remember(songs, studioSongsIds) {
+        songs.filter { it.id in studioSongsIds }
+    }
+    
     val deckA_Song by viewModel.deckA_Song.collectAsState()
     val deckB_Song by viewModel.deckB_Song.collectAsState()
     val bpmA by viewModel.bpmA.collectAsState()
@@ -3297,7 +3360,13 @@ fun DjConsoleSection(viewModel: DiskManViewModel) {
                             onDismissRequest = { showDeckA_Drop = false },
                             modifier = Modifier.background(Color(0xFF0D0D0D))
                         ) {
-                            songs.forEach { song ->
+                            if (studioSongs.isEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("VACÍO (Añade a lista 'Studio')", color = Color.Gray, fontSize = 11.sp) },
+                                    onClick = { showDeckA_Drop = false }
+                                )
+                            }
+                            studioSongs.forEach { song ->
                                 DropdownMenuItem(
                                     text = { Text(song.title, color = Color.White, fontSize = 11.sp) },
                                     onClick = {
@@ -3356,10 +3425,84 @@ fun DjConsoleSection(viewModel: DiskManViewModel) {
                     ) {
                         val radiusMax = size.width / 2f
                         drawCircle(color = Color(0xFF111111))
-                        drawCircle(color = Color(0xFFFF5500).copy(alpha = 0.3f), radius = radiusMax, style = Stroke(width = 1.5.dp.toPx()))
-                        for (r in listOf(0.88f, 0.76f, 0.64f, 0.52f, 0.40f)) {
-                            drawCircle(color = Color(0xFF222222), radius = radiusMax * r, style = Stroke(width = 0.5.dp.toPx()))
+                        
+                        // Strobe Dots
+                        val strobeBands = 2
+                        val strobeDotCounts = listOf(72, 72)
+                        val strobeDotSizes = listOf(2f, 2.5f)
+                        
+                        for (band in 0 until strobeBands) {
+                            val bandRadius = radiusMax - (radiusMax * 0.03f * (band + 1))
+                            val dotCount = strobeDotCounts[band]
+                            val dotSize = strobeDotSizes[band]
+                            val angleStep = 360f / dotCount
+                            
+                            for (d in 0 until dotCount) {
+                                val angle = d * angleStep
+                                this.rotate(degrees = angle, pivot = center) {
+                                    val dotCenter = Offset(center.x, center.y - bandRadius)
+                                    drawCircle(
+                                        color = Color(0xFF0F0F0F),
+                                        radius = dotSize * 1.2f,
+                                        center = dotCenter
+                                    )
+                                    drawCircle(
+                                        color = Color(0xFFE5C07B), // Gold center
+                                        radius = dotSize * 0.5f,
+                                        center = dotCenter
+                                    )
+                                }
+                            }
                         }
+                        
+                        // Inner Vinyl Record (Black grooves)
+                        val vinylRadius = radiusMax * 0.92f
+                        drawCircle(color = Color(0xFF0A0A0A), radius = vinylRadius)
+                        
+                        // Grooves texture (Relief effect)
+                        val groovesCount = 80
+                        for (i in 0 until groovesCount) {
+                            val grooveRadius = vinylRadius * (0.45f + (i * 0.0065f))
+                            if (grooveRadius < vinylRadius) {
+                                // Shadow side
+                                drawCircle(
+                                    color = Color(0xFF000000),
+                                    radius = grooveRadius,
+                                    style = Stroke(width = 1f)
+                                )
+                                // Highlight side
+                                drawCircle(
+                                    color = Color(0xFF2A2A2A),
+                                    radius = grooveRadius - 0.5f,
+                                    style = Stroke(width = 0.5f)
+                                )
+                            }
+                        }
+                        
+                        // Sweeping light reflections over the grooves
+                        val reflectionCount = 2
+                        for (i in 0 until reflectionCount) {
+                            // since the vinyl spins via Modifier.rotate, we just need a static or slowly rotating reflection.
+                            val reflectionRot = (i * 180f)
+                            this.rotate(degrees = reflectionRot, pivot = center) {
+                                val path = androidx.compose.ui.graphics.Path().apply {
+                                    moveTo(center.x, center.y - vinylRadius * 0.45f)
+                                    lineTo(center.x + vinylRadius * 0.4f, center.y - vinylRadius * 0.95f)
+                                    lineTo(center.x - vinylRadius * 0.4f, center.y - vinylRadius * 0.95f)
+                                    close()
+                                }
+                                drawPath(
+                                    path = path,
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(Color.White.copy(alpha = 0.08f), Color.Transparent),
+                                        center = Offset(center.x, center.y - vinylRadius * 0.7f),
+                                        radius = vinylRadius * 0.5f
+                                    )
+                                )
+                            }
+                        }
+
+                        drawCircle(color = Color(0xFFFF5500).copy(alpha = 0.5f), radius = radiusMax, style = Stroke(width = 1.5.dp.toPx()))
                         drawCircle(color = Color(0xFFFF5500), radius = radiusMax * 0.22f)
                         drawCircle(color = Color.Black, radius = radiusMax * 0.06f)
                     }
@@ -3676,7 +3819,13 @@ fun DjConsoleSection(viewModel: DiskManViewModel) {
                             onDismissRequest = { showDeckB_Drop = false },
                             modifier = Modifier.background(Color(0xFF0D0D0D))
                         ) {
-                            songs.forEach { song ->
+                            if (studioSongs.isEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("VACÍO (Añade a lista 'Studio')", color = Color.Gray, fontSize = 11.sp) },
+                                    onClick = { showDeckB_Drop = false }
+                                )
+                            }
+                            studioSongs.forEach { song ->
                                 DropdownMenuItem(
                                     text = { Text(song.title, color = Color.White, fontSize = 11.sp) },
                                     onClick = {
@@ -3735,10 +3884,83 @@ fun DjConsoleSection(viewModel: DiskManViewModel) {
                     ) {
                         val radiusMax = size.width / 2f
                         drawCircle(color = Color(0xFF111111))
-                        drawCircle(color = Color(0xFF00BFFF).copy(alpha = 0.3f), radius = radiusMax, style = Stroke(width = 1.5.dp.toPx()))
-                        for (r in listOf(0.88f, 0.76f, 0.64f, 0.52f, 0.40f)) {
-                            drawCircle(color = Color(0xFF222222), radius = radiusMax * r, style = Stroke(width = 0.5.dp.toPx()))
+                        
+                        // Strobe Dots
+                        val strobeBands = 2
+                        val strobeDotCounts = listOf(72, 72)
+                        val strobeDotSizes = listOf(2f, 2.5f)
+                        
+                        for (band in 0 until strobeBands) {
+                            val bandRadius = radiusMax - (radiusMax * 0.03f * (band + 1))
+                            val dotCount = strobeDotCounts[band]
+                            val dotSize = strobeDotSizes[band]
+                            val angleStep = 360f / dotCount
+                            
+                            for (d in 0 until dotCount) {
+                                val angle = d * angleStep
+                                this.rotate(degrees = angle, pivot = center) {
+                                    val dotCenter = Offset(center.x, center.y - bandRadius)
+                                    drawCircle(
+                                        color = Color(0xFF0F0F0F),
+                                        radius = dotSize * 1.2f,
+                                        center = dotCenter
+                                    )
+                                    drawCircle(
+                                        color = Color(0xFFE5C07B), // Gold center
+                                        radius = dotSize * 0.5f,
+                                        center = dotCenter
+                                    )
+                                }
+                            }
                         }
+                        
+                        // Inner Vinyl Record (Black grooves)
+                        val vinylRadius = radiusMax * 0.92f
+                        drawCircle(color = Color(0xFF0A0A0A), radius = vinylRadius)
+                        
+                        // Grooves texture (Relief effect)
+                        val groovesCount = 80
+                        for (i in 0 until groovesCount) {
+                            val grooveRadius = vinylRadius * (0.45f + (i * 0.0065f))
+                            if (grooveRadius < vinylRadius) {
+                                // Shadow side
+                                drawCircle(
+                                    color = Color(0xFF000000),
+                                    radius = grooveRadius,
+                                    style = Stroke(width = 1f)
+                                )
+                                // Highlight side
+                                drawCircle(
+                                    color = Color(0xFF2A2A2A),
+                                    radius = grooveRadius - 0.5f,
+                                    style = Stroke(width = 0.5f)
+                                )
+                            }
+                        }
+                        
+                        // Sweeping light reflections over the grooves
+                        val reflectionCount = 2
+                        for (i in 0 until reflectionCount) {
+                            val reflectionRot = (i * 180f)
+                            this.rotate(degrees = reflectionRot, pivot = center) {
+                                val path = androidx.compose.ui.graphics.Path().apply {
+                                    moveTo(center.x, center.y - vinylRadius * 0.45f)
+                                    lineTo(center.x + vinylRadius * 0.4f, center.y - vinylRadius * 0.95f)
+                                    lineTo(center.x - vinylRadius * 0.4f, center.y - vinylRadius * 0.95f)
+                                    close()
+                                }
+                                drawPath(
+                                    path = path,
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(Color.White.copy(alpha = 0.08f), Color.Transparent),
+                                        center = Offset(center.x, center.y - vinylRadius * 0.7f),
+                                        radius = vinylRadius * 0.5f
+                                    )
+                                )
+                            }
+                        }
+
+                        drawCircle(color = Color(0xFF00BFFF).copy(alpha = 0.5f), radius = radiusMax, style = Stroke(width = 1.5.dp.toPx()))
                         drawCircle(color = Color(0xFF00BFFF), radius = radiusMax * 0.22f)
                         drawCircle(color = Color.Black, radius = radiusMax * 0.06f)
                     }
@@ -4163,51 +4385,6 @@ fun SettingsControlDrawer(
 
         Spacer(modifier = Modifier.height(18.dp))
 
-        // 8D Surround Audio toggle
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column {
-                Text("AUDIO ESPACIAL BINAURAL 8D", color = Color.White, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                Text("Oscilación acústica orbital sutil", color = Color(0xFF666666), fontSize = 8.5.sp)
-            }
-            Switch(
-                checked = model8DActive,
-                onCheckedChange = { viewModel.toggle8D() },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = Color(0xFFFF5500)
-                )
-            )
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Voice Command Input toggle
-        val voiceEnabled by viewModel.isVoiceCommandEnabled.collectAsState()
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column {
-                Text("RECONOCIMIENTO DE VOZ ('Diskman')", color = Color.White, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                Text("Permite controlar pausas y volumen mediante el habla", color = Color(0xFF666666), fontSize = 8.5.sp)
-            }
-            Switch(
-                checked = voiceEnabled,
-                onCheckedChange = { viewModel.toggleVoiceCommand() },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = Color(0xFFFF5500)
-                )
-            )
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
         // Vibrations feedback toggler
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -4226,74 +4403,6 @@ fun SettingsControlDrawer(
                     checkedTrackColor = Color(0xFFFF5500)
                 )
             )
-        }
-
-        Spacer(modifier = Modifier.height(18.dp))
-
-        // TERMÓMETRO ENERGÉTICO EMOCIONAL IA
-        Text(
-            text = "TERMÓMETRO DE ENERGÍA Y SENTIMIENTO IA",
-            color = Color(0xFFA5A5A5),
-            fontSize = 9.sp,
-            fontFamily = FontFamily.Monospace
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Color.Black),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Energy Bar (Fuchsia)
-                Column {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("ENERGÍA SÓNICA", color = Color.White.copy(alpha = 0.6f), fontSize = 8.sp, fontFamily = FontFamily.Monospace)
-                        Text("85%", color = Color(0xFFE040FB), fontSize = 8.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Box(modifier = Modifier.fillMaxWidth().height(6.dp).background(Color.White.copy(alpha = 0.05f), RoundedCornerShape(3.dp))) {
-                        Box(modifier = Modifier.fillMaxWidth(0.85f).fillMaxHeight().background(Color(0xFFE040FB), RoundedCornerShape(3.dp)))
-                    }
-                }
-
-                // Nostalgia Bar (Sky Blue)
-                Column {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("NOSTALGIA / MELANCOLÍA", color = Color.White.copy(alpha = 0.6f), fontSize = 8.sp, fontFamily = FontFamily.Monospace)
-                        Text("40%", color = Color(0xFF00FFCC), fontSize = 8.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Box(modifier = Modifier.fillMaxWidth().height(6.dp).background(Color.White.copy(alpha = 0.05f), RoundedCornerShape(3.dp))) {
-                        Box(modifier = Modifier.fillMaxWidth(0.40f).fillMaxHeight().background(Color(0xFF00FFCC), RoundedCornerShape(3.dp)))
-                    }
-                }
-
-                // Relaxation Bar (Lime Green)
-                Column {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("RELAJACIÓN CARDÍACA", color = Color.White.copy(alpha = 0.6f), fontSize = 8.sp, fontFamily = FontFamily.Monospace)
-                        Text("65%", color = Color(0xFF64DD17), fontSize = 8.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Box(modifier = Modifier.fillMaxWidth().height(6.dp).background(Color.White.copy(alpha = 0.05f), RoundedCornerShape(3.dp))) {
-                        Box(modifier = Modifier.fillMaxWidth(0.65f).fillMaxHeight().background(Color(0xFF64DD17), RoundedCornerShape(3.dp)))
-                    }
-                }
-
-                // Epicess Bar (Gold)
-                Column {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("DIMENSIÓN ÉPICA / ORQUESTAL", color = Color.White.copy(alpha = 0.6f), fontSize = 8.sp, fontFamily = FontFamily.Monospace)
-                        Text("50%", color = Color(0xFFFFAB00), fontSize = 8.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Box(modifier = Modifier.fillMaxWidth().height(6.dp).background(Color.White.copy(alpha = 0.05f), RoundedCornerShape(3.dp))) {
-                        Box(modifier = Modifier.fillMaxWidth(0.50f).fillMaxHeight().background(Color(0xFFFFAB00), RoundedCornerShape(3.dp)))
-                    }
-                }
-            }
         }
 
         Spacer(modifier = Modifier.height(18.dp))

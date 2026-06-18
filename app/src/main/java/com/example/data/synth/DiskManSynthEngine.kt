@@ -67,6 +67,15 @@ class DiskManSynthEngine {
     private var beatPhaseB = 0.0
     private var startupSampleCount = 0
 
+    // Triggered sounds
+    @Volatile private var padTriggerIndex = -1
+    @Volatile private var padTriggerPhase = 0.0
+
+    fun triggerPad(index: Int) {
+        padTriggerIndex = index
+        padTriggerPhase = 0.0
+    }
+
     private val sampleRate = 22050 // Lower sample rate for lightweight, ultra-efficient UI-thread synthesis
 
     init {
@@ -340,6 +349,37 @@ class DiskManSynthEngine {
                         startupAudio = subBass + industrialSweep + chime
                     }
 
+                    // --- LAUNCHPAD TRIGGER ---
+                    var padMix = 0.0
+                    val currentPadIndex = padTriggerIndex
+                    if (currentPadIndex >= 0) {
+                        val t = padTriggerPhase / sampleRate
+                        padTriggerPhase += 1.0
+                        if (t < 0.5) { // 500ms sound
+                            when (currentPadIndex % 4) {
+                                0 -> { // Kick
+                                    val freq = 120.0 * exp(-t * 30.0) + 40.0
+                                    padMix = sin(2.0 * PI * (freq / sampleRate) * padTriggerPhase) * (1.0 - t * 2.0) * 1.5
+                                }
+                                1 -> { // Bass Pluck
+                                    val freq = 65.4 * (1.0 + (currentPadIndex/4) * 0.2)
+                                    padMix = sin(2.0 * PI * freq * t) * exp(-t * 8.0) * 1.5
+                                }
+                                2 -> { // Vox/Synth blip
+                                    val freq = 440.0 * (1.0 + (currentPadIndex/4) * 0.2)
+                                    val fm = sin(2.0 * PI * 10.0 * t) * 50.0
+                                    padMix = sin(2.0 * PI * (freq + fm) * t) * exp(-t * 5.0) * 0.8
+                                }
+                                3 -> { // Hat / Noise
+                                    val noise = (Math.random() - 0.5) * 2.0
+                                    padMix = noise * exp(-t * 20.0) * 0.8
+                                }
+                            }
+                        } else {
+                            padTriggerIndex = -1
+                        }
+                    }
+
                     // Map to 8D Space Surround Panning if enabled
                     var panLeft = 1.0
                     var panRight = 1.0
@@ -350,7 +390,7 @@ class DiskManSynthEngine {
 
                     // Prevent distortion by scaling the general synthesizer output to 38% and adding chime
                     val startupFadeIn = if (startupSampleCount < 3 * sampleRate) (startupSampleCount.toDouble() / (3 * sampleRate)) else 1.0
-                    val mixedSynthOutput = (filteredOutput * 0.36 * startupFadeIn) + (startupAudio * 0.85)
+                    val mixedSynthOutput = (filteredOutput * 0.36 * startupFadeIn) + (startupAudio * 0.85) + padMix
 
                     val sampleL = if (isSynthSoundEnabled && isPlaying) mixedSynthOutput * masterVolume * panLeft else 0.0
                     val sampleR = if (isSynthSoundEnabled && isPlaying) mixedSynthOutput * masterVolume * panRight else 0.0
