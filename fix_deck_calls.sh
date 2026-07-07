@@ -1,0 +1,2 @@
+sed -i 's/isLeft = true/pitch = pitchA,\n                onMenuSelected = { activeMenuA = it },\n                onPitchChange = { viewModel.setDeckPitch(true, it) },\n                isLeft = true/g' app/src/main/java/com/example/ui/components/DjConsoleSection.kt
+sed -i 's/isLeft = false/pitch = pitchB,\n                onMenuSelected = { activeMenuB = it },\n                onPitchChange = { viewModel.setDeckPitch(false, it) },\n                isLeft = false/g' app/src/main/java/com/example/ui/components/DjConsoleSection.kt

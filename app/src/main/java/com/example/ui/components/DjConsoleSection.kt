@@ -1,4 +1,6 @@
 package com.example.ui.components
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.TransformOrigin
 
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
@@ -65,6 +67,10 @@ fun DjConsoleSection(viewModel: DiskManViewModel) {
 
     val channelAVol by viewModel.channelAVol.collectAsState()
     val channelBVol by viewModel.channelBVol.collectAsState()
+    var activeMenuA by remember { mutableStateOf<String?>(null) }
+    var activeMenuB by remember { mutableStateOf<String?>(null) }
+    val pitchA by viewModel.deckA_Pitch.collectAsState()
+    val pitchB by viewModel.deckB_Pitch.collectAsState()
 
     val systemGain by viewModel.systemGain.collectAsState()
 
@@ -74,6 +80,7 @@ fun DjConsoleSection(viewModel: DiskManViewModel) {
     val accentB = Color(0xFFFFFFFF) // White/Blue for B
     val sidebarBg = Color(0xFF1B1B1B)
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -172,7 +179,7 @@ fun DjConsoleSection(viewModel: DiskManViewModel) {
                     drawCircle(color = accentB, radius = 4f, center = Offset(playheadBX, h))
                 }
                 
-                // MENU Button overlapping top center
+                // SALIR Button overlapping top center
                 Button(
                     onClick = { viewModel.setSection("Player") },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E3A8A)),
@@ -180,7 +187,7 @@ fun DjConsoleSection(viewModel: DiskManViewModel) {
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
                     modifier = Modifier.height(28.dp).align(Alignment.TopCenter).offset(y = (-4).dp)
                 ) {
-                    Text("MENU", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text("SALIR", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -238,12 +245,18 @@ fun DjConsoleSection(viewModel: DiskManViewModel) {
             // Deck A
             DeckContainer(
                 modifier = Modifier.weight(1f),
+                activeMenu = activeMenuA,
+                onCloseMenu = { activeMenuA = null },
+                viewModel = viewModel,
                 song = deckA_Song,
                 isPlaying = isDeckAPlaying,
                 progress = deckA_Progress,
                 accentColor = accentA,
                 onPlayPause = { viewModel.toggleDeckAPlay() },
                 onSeek = { viewModel.seekDeck(true, it) },
+                pitch = pitchA,
+                onMenuSelected = { activeMenuA = it },
+                onPitchChange = { viewModel.setDeckPitch(true, it) },
                 isLeft = true
             )
             
@@ -264,12 +277,18 @@ fun DjConsoleSection(viewModel: DiskManViewModel) {
             // Deck B
             DeckContainer(
                 modifier = Modifier.weight(1f),
+                activeMenu = activeMenuB,
+                onCloseMenu = { activeMenuB = null },
+                viewModel = viewModel,
                 song = deckB_Song,
                 isPlaying = isDeckBPlaying,
                 progress = deckB_Progress,
                 accentColor = accentB,
                 onPlayPause = { viewModel.toggleDeckBPlay() },
                 onSeek = { viewModel.seekDeck(false, it) },
+                pitch = pitchB,
+                onMenuSelected = { activeMenuB = it },
+                onPitchChange = { viewModel.setDeckPitch(false, it) },
                 isLeft = false
             )
         }
@@ -297,7 +316,7 @@ fun DjConsoleSection(viewModel: DiskManViewModel) {
                 Spacer(modifier = Modifier.width(8.dp))
                 TransportButton(text = "RESET", color = Color.Gray)
                 Spacer(modifier = Modifier.width(8.dp))
-                TransportButton(text = "SAMPLER", color = Color.Gray)
+                TransportButton(text = "SAMPLER", color = Color.Gray, onClick = { activeMenuA = "SAMPLER" })
             }
             
             // Crossfader
@@ -321,7 +340,7 @@ fun DjConsoleSection(viewModel: DiskManViewModel) {
             
             // Transport B
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TransportButton(text = "SAMPLER", color = Color.Gray)
+                TransportButton(text = "SAMPLER", color = Color.Gray, onClick = { activeMenuB = "SAMPLER" })
                 Spacer(modifier = Modifier.width(8.dp))
                 TransportButton(text = "RESET", color = Color.Gray)
                 Spacer(modifier = Modifier.width(8.dp))
@@ -363,16 +382,17 @@ fun DjConsoleSection(viewModel: DiskManViewModel) {
         }
     }
 }
+}
 
 @Composable
-fun TransportButton(text: String, color: Color) {
+fun TransportButton(text: String, color: Color, onClick: () -> Unit = {}) {
     Box(
         modifier = Modifier
             .height(36.dp)
             .width(60.dp)
             .border(1.dp, Color(0xFF333333), RoundedCornerShape(4.dp))
             .background(Color(0xFF1E1E1E), RoundedCornerShape(4.dp))
-            .clickable { },
+            .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
         Text(text, color = color, fontSize = 9.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
@@ -382,50 +402,113 @@ fun TransportButton(text: String, color: Color) {
 @Composable
 fun DeckContainer(
     modifier: Modifier,
+    activeMenu: String?,
+    viewModel: DiskManViewModel,
+    onCloseMenu: () -> Unit,
     song: com.example.data.database.SongEntity?,
     isPlaying: Boolean,
     progress: Float,
+    pitch: Float,
     accentColor: Color,
     onPlayPause: () -> Unit,
     onSeek: (Float) -> Unit,
+    onMenuSelected: (String) -> Unit,
+    onPitchChange: (Float) -> Unit,
     isLeft: Boolean
 ) {
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         if (isLeft) {
-            SidebarControls()
-            Spacer(modifier = Modifier.width(16.dp))
+            SidebarControls(onMenuSelected)
+            Spacer(modifier = Modifier.width(8.dp))
+        } else {
+            // Pitch fader on the left for Deck B or right? DJ standard is outer edges usually.
+            // Let's put pitch fader on the outer edge for both.
+            // Deck B outer edge is the right side.
         }
         
+        if (isLeft) {
+            // Deck A: Outer edge is Left, so pitch fader here?
+            PitchFader(pitch, onPitchChange)
+            Spacer(modifier = Modifier.width(8.dp))
+        }
+
         Box(
-            modifier = Modifier.weight(1f).padding(24.dp).aspectRatio(1f),
+            modifier = Modifier.weight(1f).fillMaxHeight(),
             contentAlignment = Alignment.Center
         ) {
-            InteractiveVinylDisc(
-                song = song,
-                isPlaying = isPlaying,
-                progress = progress,
-                accentColor = accentColor,
-                onSeek = onSeek
-            )
-            
-            // Stylized Tonearm
-            Tonearm(
-                isPlaying = isPlaying, 
-                progress = progress, 
-                isLeft = isLeft,
-                modifier = Modifier.fillMaxSize()
-            )
+            Box(
+                modifier = Modifier.aspectRatio(1f).padding(36.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                InteractiveVinylDisc(
+                    song = song,
+                    isPlaying = isPlaying,
+                    progress = progress,
+                    accentColor = accentColor,
+                    onSeek = onSeek
+                )
+                
+                // Stylized Tonearm
+                Tonearm(
+                    isPlaying = isPlaying, 
+                    progress = progress, 
+                    isLeft = isLeft,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            if (activeMenu != null) {
+                DjMenuOverlay(
+                    activeMenu = activeMenu,
+                    isDeckA = isLeft,
+                    viewModel = viewModel,
+                    onClose = onCloseMenu
+                )
+            }
         }
         
         if (!isLeft) {
-            Spacer(modifier = Modifier.width(16.dp))
-            SidebarControls()
+            Spacer(modifier = Modifier.width(8.dp))
+            PitchFader(pitch, onPitchChange)
+        }
+
+        if (!isLeft) {
+            Spacer(modifier = Modifier.width(8.dp))
+            SidebarControls(onMenuSelected)
         }
     }
 }
 
 @Composable
-fun SidebarControls() {
+fun PitchFader(value: Float, onValueChange: (Float) -> Unit) {
+    // A vertical slider 
+    // Compose doesn't have a vertical slider by default, but we can rotate it
+    Box(
+        modifier = Modifier.width(30.dp).fillMaxHeight(0.6f),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxSize()) {
+            Text("TEMPO", color = Color.Gray, fontSize = 6.sp, fontWeight = FontWeight.Bold)
+            BoxWithConstraints(modifier = Modifier.weight(1f).padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                val h = maxHeight
+                Slider(
+                    value = value,
+                    onValueChange = onValueChange,
+                    valueRange = 0.5f..1.5f,
+                    modifier = Modifier
+                        .requiredWidth(h)
+                        .graphicsLayer {
+                            rotationZ = -90f
+                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin.Center
+                        }
+                )
+            }
+            Text(String.format("%.1f%%", (value - 1f) * 100f), color = Color.Gray, fontSize = 6.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+fun SidebarControls(onMenuSelected: (String) -> Unit) {
     Column(
         modifier = Modifier
             .width(44.dp)
@@ -441,7 +524,7 @@ fun SidebarControls() {
                     .padding(vertical = 4.dp)
                     .border(1.dp, Color(0xFF333333), RoundedCornerShape(4.dp))
                     .background(Color(0xFF1A1A1A), RoundedCornerShape(4.dp))
-                    .clickable { },
+                    .clickable { onMenuSelected(item) },
                 contentAlignment = Alignment.Center
             ) {
                 Text(item, color = Color.Gray, fontSize = 8.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
@@ -655,25 +738,15 @@ fun MixerCentralArea(
         
         Spacer(modifier = Modifier.height(12.dp))
         
-        // Headphone Cues
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly
-        ) {
-            CueButton(color = accentA)
-            CueButton(color = accentB)
-        }
-        
-        Spacer(modifier = Modifier.height(16.dp))
-        
         // SYNC Button
         Button(
             onClick = onSync,
             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E1E1E)),
             shape = RoundedCornerShape(4.dp),
-            modifier = Modifier.fillMaxWidth().height(40.dp)
+            modifier = Modifier.fillMaxWidth().height(24.dp),
+            contentPadding = PaddingValues(0.dp)
         ) {
-            Text("SYNC", color = Color.Gray, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            Text("SYNC", color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
         }
     }
 }
@@ -699,13 +772,14 @@ fun VolFader(valA: Float, onVolChange: (Float) -> Unit, color: Color) {
         modifier = Modifier.fillMaxHeight(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .width(40.dp)
                 .weight(1f)
                 .background(Color(0xFF1A1A1A), RoundedCornerShape(8.dp)),
             contentAlignment = Alignment.Center
         ) {
+            val h = maxHeight
             // Track markings
             Column(modifier = Modifier.fillMaxHeight().padding(vertical = 16.dp), verticalArrangement = Arrangement.SpaceBetween) {
                 repeat(7) {
@@ -713,14 +787,15 @@ fun VolFader(valA: Float, onVolChange: (Float) -> Unit, color: Color) {
                 }
             }
             // Vertical slider
-            // Android compose basic slider is horizontal, we use it rotating 270 deg
             Slider(
                 value = valA,
                 onValueChange = onVolChange,
                 modifier = Modifier
-                    .fillMaxHeight()
-                    .rotate(270f) // visually upright
-                    .width(140.dp), // controls the physical height when rotated
+                    .requiredWidth(h)
+                    .graphicsLayer {
+                        rotationZ = 270f
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin.Center
+                    },
                 colors = SliderDefaults.colors(
                     activeTrackColor = color,
                     inactiveTrackColor = Color.DarkGray,

@@ -65,7 +65,11 @@ class SongRepository(context: Context) {
     }
 
     suspend fun insertSongs(songs: List<SongEntity>) = withContext(Dispatchers.IO) {
-        songDao.insertSongs(songs)
+        val existingSongs = songDao.getAllSongs().first().map { it.id }.toSet()
+        val newSongs = songs.filter { it.id !in existingSongs }
+        if (newSongs.isNotEmpty()) {
+            songDao.insertSongs(newSongs)
+        }
     }
 
     suspend fun deleteSong(songId: String) = withContext(Dispatchers.IO) {

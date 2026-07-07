@@ -41,6 +41,9 @@ fun ListSection(
     var songToAddToPlaylist by remember { mutableStateOf<SongEntity?>(null) }
     var newPlaylistName by remember { mutableStateOf("") }
     var expandedPlaylistName by remember { mutableStateOf<String?>(null) }
+    
+    var selectedArtist by remember { mutableStateOf<String?>(null) }
+    var selectedAlbum by remember { mutableStateOf<String?>(null) }
 
     // Dialog to add song to playlist
     if (songToAddToPlaylist != null) {
@@ -256,7 +259,12 @@ fun ListSection(
                     modifier = Modifier
                         .background(if (active) Color(0xFF161616) else Color.Transparent, RoundedCornerShape(7.dp))
                         .border(BorderStroke(1.dp, if (active) Color(0x3F222222) else Color.Transparent), RoundedCornerShape(7.dp))
-                        .clickable { activeSubTab = tabId; searchQuery = "" }
+                        .clickable { 
+                            activeSubTab = tabId; 
+                            searchQuery = "" 
+                            selectedArtist = null
+                            selectedAlbum = null
+                        }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -328,29 +336,88 @@ fun ListSection(
                 }
             }
         } else if (activeSubTab == "artistas") {
-            val artists = songs.map { it.artist }.distinct().sorted()
-            val filtered = if (searchQuery.isBlank()) artists else artists.filter { it.contains(searchQuery, ignoreCase = true) }
-            
-            if (filtered.isEmpty()) {
-                Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Text("No hay artistas disponibles.", color = Color.Gray, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+            if (selectedArtist != null) {
+                // Show songs for selected artist
+                val artistSongs = songs.filter { it.artist == selectedArtist }
+                val filtered = if (searchQuery.isBlank()) artistSongs else artistSongs.filter { it.title.contains(searchQuery, ignoreCase = true) }
+                
+                Column(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { selectedArtist = null }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Default.ArrowBack, contentDescription = "Volver", tint = Color.White)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Canciones de $selectedArtist", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    }
+                    
+                    if (filtered.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                            Text("No hay canciones disponibles.", color = Color.Gray, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                        }
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().weight(1f)) {
+                            items(filtered) { song ->
+                                val isPlayingThis = currentSong?.id == song.id
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = if (isPlayingThis) Color(0xFF1E1E1E) else Color(0xFF0A0A0A)),
+                                    border = BorderStroke(1.dp, if (isPlayingThis) Color(0xFF00AAFF) else Color(0xFF1E1E1E)),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth().clickable { viewModel.setSong(song) }
+                                ) {
+                                    Row(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (song.coverArtUrl != null) {
+                                            AsyncImage(
+                                                model = song.coverArtUrl,
+                                                contentDescription = "Cover",
+                                                modifier = Modifier.size(36.dp).background(Color.DarkGray, RoundedCornerShape(4.dp)).clip(RoundedCornerShape(4.dp))
+                                            )
+                                        } else {
+                                            Box(modifier = Modifier.size(36.dp).background(Color(0xFF1A1A1A), RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
+                                                Icon(Icons.Default.MusicNote, contentDescription = "Music", tint = Color.Gray, modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(song.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(song.artist, color = Color.Gray, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        IconButton(onClick = { songToAddToPlaylist = song }, modifier = Modifier.size(32.dp)) {
+                                            Icon(Icons.Default.PlaylistAdd, contentDescription = "Add to Playlist", tint = Color.Gray, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().weight(1f)) {
-                    items(filtered) { artist ->
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF0A0A0A)),
-                            border = BorderStroke(1.dp, Color(0xFF1E1E1E)),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            val artistSongs = songs.filter { it.artist == artist }
-                            Row(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Person, contentDescription = "Artist", tint = Color(0xFFFFD700), modifier = Modifier.size(24.dp))
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column {
-                                    Text(artist, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                    Text("${artistSongs.size} canciones", color = Color.Gray, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                val artists = songs.map { it.artist }.distinct().sorted()
+                val filtered = if (searchQuery.isBlank()) artists else artists.filter { it.contains(searchQuery, ignoreCase = true) }
+                
+                if (filtered.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        Text("No hay artistas disponibles.", color = Color.Gray, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    }
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().weight(1f)) {
+                        items(filtered) { artist ->
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFF0A0A0A)),
+                                border = BorderStroke(1.dp, Color(0xFF1E1E1E)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth().clickable { selectedArtist = artist; searchQuery = "" }
+                            ) {
+                                val artistSongs = songs.filter { it.artist == artist }
+                                Row(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Person, contentDescription = "Artist", tint = Color(0xFFFFD700), modifier = Modifier.size(24.dp))
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column {
+                                        Text(artist, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        Text("${artistSongs.size} canciones", color = Color.Gray, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                                    }
                                 }
                             }
                         }
@@ -358,39 +425,97 @@ fun ListSection(
                 }
             }
         } else if (activeSubTab == "albumes") {
-            val albums = songs.map { it.album }.distinct().sorted()
-            val filtered = if (searchQuery.isBlank()) albums else albums.filter { it.contains(searchQuery, ignoreCase = true) }
-            
-            if (filtered.isEmpty()) {
-                Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Text("No hay álbumes disponibles.", color = Color.Gray, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+            if (selectedAlbum != null) {
+                val albumSongs = songs.filter { it.album == selectedAlbum }
+                val filtered = if (searchQuery.isBlank()) albumSongs else albumSongs.filter { it.title.contains(searchQuery, ignoreCase = true) }
+                
+                Column(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { selectedAlbum = null }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Default.ArrowBack, contentDescription = "Volver", tint = Color.White)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Canciones de $selectedAlbum", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    }
+                    
+                    if (filtered.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                            Text("No hay canciones disponibles.", color = Color.Gray, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                        }
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().weight(1f)) {
+                            items(filtered) { song ->
+                                val isPlayingThis = currentSong?.id == song.id
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = if (isPlayingThis) Color(0xFF1E1E1E) else Color(0xFF0A0A0A)),
+                                    border = BorderStroke(1.dp, if (isPlayingThis) Color(0xFF00AAFF) else Color(0xFF1E1E1E)),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth().clickable { viewModel.setSong(song) }
+                                ) {
+                                    Row(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (song.coverArtUrl != null) {
+                                            AsyncImage(
+                                                model = song.coverArtUrl,
+                                                contentDescription = "Cover",
+                                                modifier = Modifier.size(36.dp).background(Color.DarkGray, RoundedCornerShape(4.dp)).clip(RoundedCornerShape(4.dp))
+                                            )
+                                        } else {
+                                            Box(modifier = Modifier.size(36.dp).background(Color(0xFF1A1A1A), RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
+                                                Icon(Icons.Default.MusicNote, contentDescription = "Music", tint = Color.Gray, modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(song.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(song.artist, color = Color.Gray, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        IconButton(onClick = { songToAddToPlaylist = song }, modifier = Modifier.size(32.dp)) {
+                                            Icon(Icons.Default.PlaylistAdd, contentDescription = "Add to Playlist", tint = Color.Gray, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().weight(1f)) {
-                    items(filtered) { album ->
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF0A0A0A)),
-                            border = BorderStroke(1.dp, Color(0xFF1E1E1E)),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            val albumSongs = songs.filter { it.album == album }
-                            val cover = albumSongs.firstOrNull { it.coverArtUrl != null }?.coverArtUrl
-
-                            Row(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                if (cover != null) {
-                                    AsyncImage(
-                                        model = cover,
-                                        contentDescription = "Album Cover",
-                                        modifier = Modifier.size(32.dp).background(Color.DarkGray, RoundedCornerShape(4.dp)).clip(RoundedCornerShape(4.dp))
-                                    )
-                                } else {
-                                    Icon(Icons.Default.Album, contentDescription = "Album", tint = Color(0xFF00AAFF), modifier = Modifier.size(32.dp))
-                                }
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column {
-                                    Text(album, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                    Text("${albumSongs.size} canciones", color = Color.Gray, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                val albums = songs.map { it.album }.distinct().sorted()
+                val filtered = if (searchQuery.isBlank()) albums else albums.filter { it.contains(searchQuery, ignoreCase = true) }
+                
+                if (filtered.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        Text("No hay álbumes disponibles.", color = Color.Gray, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    }
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().weight(1f)) {
+                        items(filtered) { album ->
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFF0A0A0A)),
+                                border = BorderStroke(1.dp, Color(0xFF1E1E1E)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth().clickable { selectedAlbum = album; searchQuery = "" }
+                            ) {
+                                val albumSongs = songs.filter { it.album == album }
+                                val cover = albumSongs.firstOrNull { it.coverArtUrl != null }?.coverArtUrl
+    
+                                Row(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (cover != null) {
+                                        AsyncImage(
+                                            model = cover,
+                                            contentDescription = "Album Cover",
+                                            modifier = Modifier.size(32.dp).background(Color.DarkGray, RoundedCornerShape(4.dp)).clip(RoundedCornerShape(4.dp))
+                                        )
+                                    } else {
+                                        Icon(Icons.Default.Album, contentDescription = "Album", tint = Color(0xFF00AAFF), modifier = Modifier.size(32.dp))
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column {
+                                        Text(album, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        Text("${albumSongs.size} canciones", color = Color.Gray, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                                    }
                                 }
                             }
                         }

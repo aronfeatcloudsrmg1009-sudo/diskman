@@ -268,6 +268,27 @@ fun DiskManApp(viewModel: DiskManViewModel) {
 
     val context = LocalContext.current
     
+    val permissionToRequest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        "android.permission.READ_MEDIA_AUDIO"
+    } else {
+        "android.permission.READ_EXTERNAL_STORAGE"
+    }
+    val hasPermission = ContextCompat.checkSelfPermission(context, permissionToRequest) == PackageManager.PERMISSION_GRANTED
+    
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            viewModel.silentScanDeviceAudio(context)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (hasPermission) {
+            viewModel.silentScanDeviceAudio(context)
+        }
+    }
+
     val contextForRotation = context
     LaunchedEffect(isImmersiveMode, activeSection) {
         val activity = contextForRotation as? Activity
@@ -280,18 +301,6 @@ fun DiskManApp(viewModel: DiskManViewModel) {
                 insetsController.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
             } else {
                 insetsController.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-            }
-
-            try {
-                if (activeSection == "DJ") {
-                    it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                } else if (isImmersiveMode) {
-                    it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
-                } else {
-                    it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                }
-            } catch (e: Exception) {
-                Log.e("DiskManApp", "Failed to set requestedOrientation", e)
             }
         }
     }
@@ -325,7 +334,7 @@ fun DiskManApp(viewModel: DiskManViewModel) {
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
-        contentWindowInsets = WindowInsets.systemBars,
+        contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
             if (!isImmersiveMode && activeSection != "DJ" && activeSection != "Studio") {
                 DiskManBottomNavigation(
@@ -1165,6 +1174,34 @@ fun PlayerSection(
                                 Text("AÑADIR A PLAYLIST", color = Color.White, fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                                 Spacer(modifier = Modifier.height(16.dp))
                                 
+                                // Studio Option
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = Color(0xFF141414)),
+                                    border = BorderStroke(1.dp, Color(0xFF00AAFF)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            viewModel.addSongToStudio(currentSong)
+                                            showAddPlaylistDialog = false
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.GraphicEq,
+                                            contentDescription = "Studio",
+                                            tint = Color(0xFF00AAFF),
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Text("STUDIO", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                
+                                Spacer(modifier = Modifier.height(16.dp))
+                                
                                 playlists.keys.forEach { pName ->
                                     val inPlaylist = playlists[pName]?.contains(currentSong.id) == true
                                     Row(
@@ -1680,12 +1717,36 @@ fun PlayerSection(
                 }
             }
         } else if (!isImmersiveMode) {
-            // Buffer loading states
+            val context = LocalContext.current
+            val permissionToRequest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                "android.permission.READ_MEDIA_AUDIO"
+            } else {
+                "android.permission.READ_EXTERNAL_STORAGE"
+            }
+            val hasPermission = ContextCompat.checkSelfPermission(context, permissionToRequest) == PackageManager.PERMISSION_GRANTED
+            val permissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { isGranted ->
+                if (isGranted) {
+                    viewModel.scanDeviceAudio(context)
+                }
+            }
+
             Box(
                 modifier = Modifier.weight(1f),
                 contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator(color = Color.White)
+                if (!hasPermission) {
+                    Button(
+                        onClick = { permissionLauncher.launch(permissionToRequest) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00FFCC)),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("DAR ACCESO A ARCHIVOS", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                } else {
+                    CircularProgressIndicator(color = Color.White)
+                }
             }
         }
     }

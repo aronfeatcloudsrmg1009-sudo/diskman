@@ -1,5 +1,7 @@
 package com.example.ui.viewmodel
 
+import kotlinx.coroutines.isActive
+import android.media.audiofx.PresetReverb
 import android.app.Application
 import android.content.Context
 import android.os.Vibrator
@@ -30,7 +32,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.isActive
 import android.net.Uri
 import android.provider.MediaStore
 import android.content.ContentResolver
@@ -198,6 +199,19 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
     // Media Players for actual local files audio playback on independent decks
     private var mediaPlayerA: android.media.MediaPlayer? = null
     private var mediaPlayerB: android.media.MediaPlayer? = null
+    
+    val deckAState = DjDeckState()
+    val deckBState = DjDeckState()
+    
+    private val _deckA_Pitch = MutableStateFlow(1f)
+    val deckA_Pitch = _deckA_Pitch.asStateFlow()
+    private val _deckB_Pitch = MutableStateFlow(1f)
+    val deckB_Pitch = _deckB_Pitch.asStateFlow()
+    
+    private var loopJobA: Job? = null
+    private var loopJobB: Job? = null
+    private var soundPool: android.media.SoundPool? = null
+    private var sampleIds = mutableMapOf<Int, Int>()
 
     private var visualizerA: Visualizer? = null
     private var visualizerB: Visualizer? = null
@@ -474,17 +488,33 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
 
         viewModelScope.launch {
             // Seeding database
+            DrumSynthesizer.init(application)
             repository.checkAndPreseedDatabase()
+
+            // Play welcome sound (Braun Minimal style)
+            synthEngine.isPlaying = true
+            synthEngine.isDeckAPlaying = true
+            synthEngine.isSynthSoundEnabled = true
+            delay(3000)
+            synthEngine.isDeckAPlaying = false
+            synthEngine.isPlaying = false
+
+            val lastSongId = sharedPrefs.getString("last_song_id", null)
+            val lastProgress = sharedPrefs.getFloat("last_song_progress", 0f)
 
             // Collecting songs
             repository.allSongs.collectLatest { songList ->
                 _songs.value = songList
                 if (_currentSong.value == null && songList.isNotEmpty()) {
-                    setSong(songList.first())
-                }
-                if (_deckA_Song.value == null && songList.isNotEmpty()) {
-                    _deckA_Song.value = songList[0]
-                    _deckB_Song.value = if (songList.size > 1) songList[1] else songList[0]
+                    val targetSong = songList.find { it.id == lastSongId } ?: songList.first()
+                    setSong(targetSong)
+                    if (targetSong.id == lastSongId && lastProgress > 0f) {
+                        delay(500) // Wait for MediaPlayer to prepare
+                        seekToProgress(lastProgress)
+                        if (_isPlaying.value) {
+                            togglePlay() // start paused
+                        }
+                    }
                 }
             }
         }
@@ -658,6 +688,15 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
                     } catch (e: Exception) {}
                 }
 
+                if (tickCount % 10 == 0) {
+                    _currentSong.value?.let { current ->
+                        sharedPrefs.edit()
+                            .putString("last_song_id", current.id)
+                            .putFloat("last_song_progress", _progress.value)
+                            .apply()
+                    }
+                }
+
                 if (_isPlaying.value && !isScratching && !synthEngine.isBrakingA) {
                     val song = _currentSong.value
                     if (song != null) {
@@ -799,13 +838,8 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
         _progress.value = 0f
         _elapsedTimeSec.value = 0
         
-        // Pitch/BPM configuration
-        synthEngine.bpmA = song.bpm
-        _bpmA.value = song.bpm
+        // Pitch/BPM configuration for the procedural engine (used by main player visualizer)
         synthEngine.isPlaying = _isPlaying.value
-
-        // Setup Deck A with the main song
-        _deckA_Song.value = song
 
         // Route real local file vs synthetic procedural generator sound
         val isLocalSong = song.id.startsWith("uri_") || song.id.startsWith("local_")
@@ -912,6 +946,17 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
             val virt = Virtualizer(0, audioSessionId)
             virt.enabled = _is8DActive.value
             if (_is8DActive.value) virt.setStrength(1000.toShort()) else virt.setStrength(0.toShort())
+
+            val reverb = PresetReverb(0, audioSessionId)
+            reverb.preset = PresetReverb.PRESET_LARGEHALL
+            
+            if (isDeckA) {
+                deckAState.eq = eq
+                deckAState.reverb = reverb
+            } else {
+                deckBState.eq = eq
+                deckBState.reverb = reverb
+            }
 
             if (_eqBands.value.isEmpty() && eq.numberOfBands > 0) {
                 val bandsInfo = mutableMapOf<Short, Short>()
@@ -1265,7 +1310,7 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
         }
         
         if (_isShuffleEnabled.value && playbackHistory.isNotEmpty()) {
-            val prevId = playbackHistory.removeLast()
+            val prevId = playbackHistory.removeAt(playbackHistory.size - 1)
             val prevSong = list.find { it.id == prevId }
             if (prevSong != null) {
                 setSong(prevSong, fromHistory = true)
@@ -1659,6 +1704,15 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun silentScanDeviceAudio(context: Context) {
+        viewModelScope.launch {
+            val scannedSongs = scanDeviceAudioFiles(context)
+            if (scannedSongs.isNotEmpty()) {
+                repository.insertSongs(scannedSongs)
+            }
+        }
+    }
+
     fun scanDeviceAudio(context: Context) {
         viewModelScope.launch {
             _assistantQuote.value = "Escaneando oscilaciones del almacenamiento de tu dispositivo..."
@@ -1696,28 +1750,87 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             for (song in songsList) {
                 if (song.coverArtUrl == null) {
+                    var artworkUrl = ""
                     try {
-                        val query = java.net.URLEncoder.encode("${song.artist} ${song.album}", "UTF-8")
-                        // Using MusicBrainz with coverartarchive involves multiple steps which can fail/ratelimit.
-                        // iTunes Search API is robust, fast, and does exactly what's needed for metadata cover linking natively.
-                        val url = java.net.URL("https://itunes.apple.com/search?term=$query&entity=album&limit=1")
-                        val connection = url.openConnection() as java.net.HttpURLConnection
+                        // 1. iTunes Album Search
+                        val albumQuery = java.net.URLEncoder.encode("${song.artist} ${song.album}", "UTF-8")
+                        var url = java.net.URL("https://itunes.apple.com/search?term=$albumQuery&entity=album&limit=1")
+                        var connection = url.openConnection() as java.net.HttpURLConnection
                         connection.requestMethod = "GET"
                         connection.connectTimeout = 3000
                         connection.readTimeout = 3000
                         
-                        val stream = connection.inputStream.bufferedReader().use { it.readText() }
-                        val json = org.json.JSONObject(stream)
-                        val results = json.getJSONArray("results")
-                        if (results.length() > 0) {
-                            val albumData = results.getJSONObject(0)
-                            val artworkUrl = albumData.optString("artworkUrl100").replace("100x100bb", "600x600bb")
-                            if (artworkUrl.isNotEmpty()) {
-                                repository.updateSong(song.copy(coverArtUrl = artworkUrl))
+                        if (connection.responseCode == 200) {
+                            val stream = connection.inputStream.bufferedReader().use { it.readText() }
+                            val json = org.json.JSONObject(stream)
+                            val results = json.getJSONArray("results")
+                            if (results.length() > 0) {
+                                val albumData = results.getJSONObject(0)
+                                artworkUrl = albumData.optString("artworkUrl100").replace("100x100bb", "600x600bb")
                             }
+                        }
+                        
+                        // 2. iTunes Song Search
+                        if (artworkUrl.isEmpty()) {
+                            val songQuery = java.net.URLEncoder.encode("${song.artist} ${song.title}", "UTF-8")
+                            url = java.net.URL("https://itunes.apple.com/search?term=$songQuery&entity=song&limit=1")
+                            connection = url.openConnection() as java.net.HttpURLConnection
+                            connection.requestMethod = "GET"
+                            connection.connectTimeout = 3000
+                            connection.readTimeout = 3000
+                            
+                            if (connection.responseCode == 200) {
+                                val stream = connection.inputStream.bufferedReader().use { it.readText() }
+                                val json = org.json.JSONObject(stream)
+                                val results = json.getJSONArray("results")
+                                if (results.length() > 0) {
+                                    val songData = results.getJSONObject(0)
+                                    artworkUrl = songData.optString("artworkUrl100").replace("100x100bb", "600x600bb")
+                                }
+                            }
+                        }
+                        
+                        // 3. Deezer API Search
+                        if (artworkUrl.isEmpty()) {
+                            val deezerQuery = java.net.URLEncoder.encode("${song.artist} ${song.album}", "UTF-8")
+                            url = java.net.URL("https://api.deezer.com/search/album?q=$deezerQuery&limit=1")
+                            connection = url.openConnection() as java.net.HttpURLConnection
+                            connection.requestMethod = "GET"
+                            connection.connectTimeout = 3000
+                            connection.readTimeout = 3000
+                            
+                            if (connection.responseCode == 200) {
+                                val stream = connection.inputStream.bufferedReader().use { it.readText() }
+                                val json = org.json.JSONObject(stream)
+                                val data = json.optJSONArray("data")
+                                if (data != null && data.length() > 0) {
+                                    val albumData = data.getJSONObject(0)
+                                    artworkUrl = albumData.optString("cover_xl")
+                                }
+                            }
+                        }
+
+                        // 4. Fallback generative AI cover
+                        if (artworkUrl.isEmpty()) {
+                            val prompt = "music album cover art, ${song.emotion} mood, ${song.artist} ${song.album}, aesthetic, no text"
+                            val encodedPrompt = java.net.URLEncoder.encode(prompt, "UTF-8")
+                            val seed = Math.abs((song.album.hashCode() + song.artist.hashCode()) % 1000000)
+                            artworkUrl = "https://image.pollinations.ai/prompt/$encodedPrompt?width=600&height=600&nologo=true&seed=$seed"
+                        }
+                        
+                        if (artworkUrl.isNotEmpty()) {
+                            repository.updateSong(song.copy(coverArtUrl = artworkUrl))
                         }
                     } catch (e: Exception) {
                         e.printStackTrace()
+                        // Final fallback in case of connection exceptions
+                        if (artworkUrl.isEmpty()) {
+                            val prompt = "music album cover art, ${song.emotion} mood, ${song.artist} ${song.album}, aesthetic"
+                            val encodedPrompt = java.net.URLEncoder.encode(prompt, "UTF-8")
+                            val seed = Math.abs((song.album.hashCode() + song.artist.hashCode()) % 1000000)
+                            val fallbackUrl = "https://image.pollinations.ai/prompt/$encodedPrompt?width=600&height=600&nologo=true&seed=$seed"
+                            repository.updateSong(song.copy(coverArtUrl = fallbackUrl))
+                        }
                     }
                     kotlinx.coroutines.delay(200) // gentle delay to avoid HTTP limits
                 }
@@ -1947,10 +2060,7 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun playLaunchpadSound(index: Int) {
-        // Ensure synth is playing if we want to hear output
-        synthEngine.isPlaying = true
-        synthEngine.isSynthSoundEnabled = true // ensure synth track isn't muted
-        synthEngine.triggerPad(index)
+        DrumSynthesizer.playSample(index)
     }
 
     // Safe vibration triggering helper
@@ -2284,4 +2394,172 @@ class DiskManViewModel(application: Application) : AndroidViewModel(application)
             com.example.widget.LargeMediaWidgetProvider.updateAppWidget(app, appWidgetManager, id)
         }
     }
+    // DJ Console Actions
+    fun setDeckPitch(isDeckA: Boolean, pitch: Float) {
+        val mp = if (isDeckA) mediaPlayerA else mediaPlayerB
+        if (isDeckA) _deckA_Pitch.value = pitch else _deckB_Pitch.value = pitch
+        mp?.let {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                try {
+                    val params = it.playbackParams
+                    params.speed = pitch
+                    params.pitch = 1f
+                    it.playbackParams = params
+                } catch (e: Exception) { }
+            }
+        }
+    }
+    
+    fun setDeckEq(isDeckA: Boolean, low: Float, mid: Float, high: Float, gain: Float) {
+        val state = if (isDeckA) deckAState else deckBState
+        state.low = low
+        state.mid = mid
+        state.high = high
+        state.gain = gain
+        
+        state.eq?.let { eq ->
+            if (eq.numberOfBands >= 5) {
+                val min = eq.bandLevelRange[0]
+                val max = eq.bandLevelRange[1]
+                
+                val calculateLevel = { value: Float -> 
+                    if (value < 1f) {
+                        (min * (1f - value)).toInt().toShort()
+                    } else {
+                        (max * (value - 1f)).toInt().toShort()
+                    }
+                }
+                
+                if (state.activeFx == "None" || state.activeFx == "Reverb" || state.activeFx == "Echo") {
+                    val lowVal = calculateLevel(low)
+                    eq.setBandLevel(0.toShort(), lowVal)
+                    eq.setBandLevel(1.toShort(), lowVal)
+                    
+                    val midVal = calculateLevel(mid)
+                    eq.setBandLevel(2.toShort(), midVal)
+                    
+                    val highVal = calculateLevel(high)
+                    eq.setBandLevel(3.toShort(), highVal)
+                    eq.setBandLevel(4.toShort(), highVal)
+                }
+            }
+        }
+        updateDecksVolume()
+    }
+    
+    fun setDeckEffect(isDeckA: Boolean, effect: String) {
+        val state = if (isDeckA) deckAState else deckBState
+        state.activeFx = effect
+        state.reverb?.enabled = (effect == "Reverb" || effect == "Echo")
+        if (effect == "Reverb") {
+            state.reverb?.preset = android.media.audiofx.PresetReverb.PRESET_LARGEHALL
+        } else if (effect == "Echo") {
+            state.reverb?.preset = android.media.audiofx.PresetReverb.PRESET_LARGEROOM
+        }
+        
+        state.eq?.let { eq ->
+            if (eq.numberOfBands >= 5) {
+                val min = eq.bandLevelRange[0]
+                val max = eq.bandLevelRange[1]
+                when (effect) {
+                    "Filter", "Band Pass" -> {
+                        eq.setBandLevel(0.toShort(), min)
+                        eq.setBandLevel(1.toShort(), min)
+                        eq.setBandLevel(2.toShort(), max)
+                        eq.setBandLevel(3.toShort(), min)
+                        eq.setBandLevel(4.toShort(), min)
+                    }
+                    "Flanger", "Phaser" -> {
+                        eq.setBandLevel(0.toShort(), max)
+                        eq.setBandLevel(1.toShort(), max)
+                        eq.setBandLevel(2.toShort(), min)
+                        eq.setBandLevel(3.toShort(), max)
+                        eq.setBandLevel(4.toShort(), max)
+                    }
+                    "Gate" -> {
+                        eq.setBandLevel(0.toShort(), min)
+                        eq.setBandLevel(1.toShort(), min)
+                        eq.setBandLevel(2.toShort(), min)
+                        eq.setBandLevel(3.toShort(), max)
+                        eq.setBandLevel(4.toShort(), max)
+                    }
+                    else -> {
+                        val calculateLevel = { value: Float -> 
+                            if (value < 1f) {
+                                (min * (1f - value)).toInt().toShort()
+                            } else {
+                                (max * (value - 1f)).toInt().toShort()
+                            }
+                        }
+                        eq.setBandLevel(0.toShort(), calculateLevel(state.low))
+                        eq.setBandLevel(1.toShort(), calculateLevel(state.low))
+                        eq.setBandLevel(2.toShort(), calculateLevel(state.mid))
+                        eq.setBandLevel(3.toShort(), calculateLevel(state.high))
+                        eq.setBandLevel(4.toShort(), calculateLevel(state.high))
+                    }
+                }
+            }
+        }
+    }
+    
+    fun playSample(index: Int) {
+        DrumSynthesizer.playSample(index)
+    }
+    
+    fun setDeckHotCue(isDeckA: Boolean, index: Int) {
+        val state = if (isDeckA) deckAState else deckBState
+        val mp = if (isDeckA) mediaPlayerA else mediaPlayerB
+        if (mp != null) {
+            val position = state.hotCues[index]
+            if (position != null) {
+                mp.seekTo(position)
+            } else {
+                state.hotCues[index] = mp.currentPosition
+            }
+        }
+    }
+    
+    fun toggleDeckLoop(isDeckA: Boolean, beats: Float) {
+        val state = if (isDeckA) deckAState else deckBState
+        val mp = if (isDeckA) mediaPlayerA else mediaPlayerB
+        val bpm = if (isDeckA) synthEngine.bpmA else synthEngine.bpmB
+        
+        if (state.activeLoopBeats == beats) {
+            // Disable loop
+            state.activeLoopBeats = null
+            if (isDeckA) {
+                loopJobA?.cancel()
+                loopJobA = null
+            } else {
+                loopJobB?.cancel()
+                loopJobB = null
+            }
+        } else {
+            // Enable loop
+            state.activeLoopBeats = beats
+            if (mp != null && bpm > 0) {
+                state.loopStartMs = mp.currentPosition
+                val beatMs = (60000f / bpm).toLong()
+                val loopDurationMs = (beatMs * beats).toLong()
+                
+                val job = viewModelScope.launch {
+                    while(true) {
+                        kotlinx.coroutines.delay(10)
+                        val pos = mp.currentPosition
+                        if (pos >= state.loopStartMs + loopDurationMs) {
+                            mp.seekTo(state.loopStartMs)
+                        }
+                    }
+                }
+                if (isDeckA) {
+                    loopJobA?.cancel()
+                    loopJobA = job
+                } else {
+                    loopJobB?.cancel()
+                    loopJobB = job
+                }
+            }
+        }
+    }
+
 }
